@@ -374,7 +374,9 @@ def render_case_walkthrough(slide, spec: dict, theme: ThemePalette) -> None:
     _, _, l_acc = theme.tone(left.get("tone") or "blue")
     y_cur = y_top + 16.0
     if left.get("badge"):
-        add_pill(slide, CONTENT_X + 18, y_cur, 220, 30, str(left["badge"]), theme, fill=l_acc, text_color="FFFFFF", size_pt=12.5)
+        l_badge = str(left["badge"])
+        l_pill_w = min(left_w - 36, max(210.0, len(l_badge) * 16.0 + 32.0))
+        add_pill(slide, CONTENT_X + 18, y_cur, l_pill_w, 30, l_badge, theme, fill=l_acc, text_color="FFFFFF", size_pt=12.5)
         y_cur += 40.0
     if left.get("bullets"):
         l_lines = [{"text": f"• {b}", "size": 13.0, "color": theme.ink, "space_before": 4 if i else 0} for i, b in enumerate(left["bullets"])]
@@ -398,7 +400,9 @@ def render_case_walkthrough(slide, spec: dict, theme: ThemePalette) -> None:
     _, _, r_acc = theme.tone(right.get("tone") or "green")
     ry = y_top + 16.0
     if right.get("badge"):
-        add_pill(slide, right_x + 18, ry, 230, 30, str(right["badge"]), theme, fill=r_acc, text_color="FFFFFF", size_pt=12.5)
+        r_badge = str(right["badge"])
+        r_pill_w = min(right_w - 36, max(210.0, len(r_badge) * 16.0 + 32.0))
+        add_pill(slide, right_x + 18, ry, r_pill_w, 30, r_badge, theme, fill=r_acc, text_color="FFFFFF", size_pt=12.5)
         ry += 40.0
     if right.get("bullets"):
         r_lines = [{"text": f"• {b}", "size": 14.0, "color": theme.ink, "space_before": 6 if i else 0} for i, b in enumerate(right["bullets"])]
@@ -549,8 +553,8 @@ def render_roadmap_checklist(slide, spec: dict, theme: ThemePalette) -> None:
         add_box(slide, x, y_top, cw, h_card, fill="FFFFFF" if dashed else fill, line=acc if dashed else bdr, line_pt=1.4 if dashed else 1.0, dashed=dashed, radius=0.05)
         add_oval(slide, x + 18, y_top + 22, 30, fill=acc)
         add_text_box(slide, x + 18, y_top + 22, 30, 30, [{"text": str(i + 1), "size": 14.0, "bold": True, "color": "FFFFFF", "align": PP_ALIGN.CENTER}], theme, anchor=MSO_ANCHOR.MIDDLE, margin_x=0)
-        add_text_box(slide, x + 56, y_top + 20, cw - 70, 36, [{"text": str(card.get("title") or ""), "size": 15.0, "bold": True, "color": theme.navy}], theme, anchor=MSO_ANCHOR.MIDDLE)
-        add_text_box(slide, x + 20, y_top + 74, cw - 40, h_card - 140, [{"text": str(card.get("body") or ""), "size": 14.0, "color": theme.ink}], theme)
+        add_text_box(slide, x + 56, y_top + 14, cw - 70, 54, [{"text": str(card.get("title") or ""), "size": 15.0, "bold": True, "color": theme.navy}], theme, anchor=MSO_ANCHOR.MIDDLE)
+        add_text_box(slide, x + 20, y_top + 78, cw - 40, h_card - 144, [{"text": str(card.get("body") or ""), "size": 14.0, "color": theme.ink}], theme)
         if card.get("status"):
             add_pill(slide, x + 20, y_top + h_card - 54, cw - 40, 34, str(card["status"]), theme, fill="FFFFFF", text_color=acc, size_pt=12.5)
 

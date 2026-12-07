@@ -84,7 +84,7 @@ def test_lint_does_not_block_technical_terms_by_wordlist(valid_ops_text: str) ->
     assert rep["ok"], rep["errors"]
 
 
-def test_lint_enforces_consecutive_layout_rotation_and_density() -> None:
+def test_lint_enforces_consecutive_layout_rotation_and_slot_bounds() -> None:
     spec = _sample_spec()
     # Two adjacent data_table slides -> must fail
     spec["slides"][4] = copy.deepcopy(spec["slides"][3])
@@ -92,19 +92,37 @@ def test_lint_enforces_consecutive_layout_rotation_and_density() -> None:
     assert not rep["ok"]
     assert any("consecutive content slides cannot share layout" in err for err in rep["errors"])
 
-    # Exceeding 240 visible chars on pipeline_flow -> must fail
+    # >4 KPIs exceeds metrics_evolution renderer slot bound -> must fail
     spec2 = _sample_spec()
-    spec2["slides"][4]["cards"][0]["body"] = "这是一段故意拉长到远超单项与单页字符限制的冗长废话内容" * 6
+    spec2["slides"][2]["kpis"].extend([
+        {"value": "42%", "label": "额外指标A", "tone": "blue"},
+        {"value": "88%", "label": "额外指标B", "tone": "green"},
+    ])
     rep2 = lint_spec(spec2)
     assert not rep2["ok"]
-    assert any("exceeds cap" in err for err in rep2["errors"])
+    assert any("1..4 KPI" in err for err in rep2["errors"])
 
-    # >8 lines in code snippet -> must fail
+    # Two code blocks on case_walkthrough -> must fail
     spec3 = _sample_spec()
-    spec3["slides"][5]["left"]["code"] = [f"line_{i}();" for i in range(10)]
+    spec3["slides"][5]["right"]["code"] = ["second_block();"]
     rep3 = lint_spec(spec3)
     assert not rep3["ok"]
-    assert any("lines exceeds cap" in err for err in rep3["errors"])
+    assert any("at most 1 code block" in err for err in rep3["errors"])
+
+
+def test_render_preview_detects_real_geometric_box_overflow(tmp_path: Path) -> None:
+    # Arbitrary word count passes structural lint, then actual 2D rendering catches text box overflow.
+    spec = _sample_spec()
+    spec["slides"][4]["cards"][0]["body"] = "这是一段故意拉长直到实际渲染高度超出卡片物理边界的多行详细描述。" * 10
+    lint_rep = lint_spec(spec)
+    assert lint_rep["ok"], lint_rep["errors"]
+
+    out_pptx = tmp_path / "overflow.pptx"
+    build_deck(spec, out_pptx, theme_name="academic-blue")
+    prev = render_pptx_previews(out_pptx, tmp_path / "preview_overflow")
+    assert not prev["ok"]
+    assert prev["overflow_count"] > 0
+    assert prev["slides"][4]["overflows"]
 
 
 def test_standalone_build_verify_and_whitespace(tmp_path: Path) -> None:
@@ -121,9 +139,10 @@ def test_standalone_build_verify_and_whitespace(tmp_path: Path) -> None:
     assert "Microsoft YaHei" in ver["observed_faces"]
 
     prev = render_pptx_previews(out_pptx, tmp_path / "preview")
+    assert prev["ok"], prev["slides"]
+    assert prev["overflow_count"] == 0
     assert Path(prev["contact_sheet"]).is_file()
-    assert not prev["low_whitespace_slides"], prev["slides"]
-    assert all(row["whitespace_ratio"] >= 0.42 for row in prev["slides"] if not row["structural"])
+    assert all("whitespace_ratio" in row for row in prev["slides"])
     notes_md = out_notes.read_text(encoding="utf-8")
     assert "术语口径对照" in notes_md
     assert "备用：可能被问到的问题" in notes_md
@@ -237,8 +256,8 @@ def test_template_inheritance_preserves_fonts_and_slims_fntdata(tmp_path: Path) 
     assert "Custom Sans Test" in ver["observed_faces"]
 
     tmpl_prev = render_pptx_previews(out, tmp_path / "tmpl_prev")
+    assert tmpl_prev["ok"], tmpl_prev["slides"]
     assert tmpl_prev["slides"][-1]["structural"] is True
-    assert not tmpl_prev["low_whitespace_slides"], tmpl_prev["slides"]
 
 
 @pytest.mark.skipif(not (OPTIONAL_TEMPLATE_PATH and OPTIONAL_TEMPLATE_PATH.is_file()), reason="Optional external template env var not set")

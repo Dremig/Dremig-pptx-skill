@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic schema, table-geometry, density, and layout-rotation linter for deck_spec.json."""
+"""Deterministic schema, table-geometry, slot-bounds, and layout-rotation linter for deck_spec.json."""
 from __future__ import annotations
 
 import argparse
@@ -20,21 +20,9 @@ CONTENT_LAYOUTS = {
 ALL_LAYOUTS = {"cover", "toc", "closing", *CONTENT_LAYOUTS}
 ALLOWED_TONES = {"blue", "navy", "green", "amber", "slate"}
 
-DENSE_DATA_LAYOUTS = {"metrics_evolution", "data_table"}
-DEFAULT_SLIDE_CHAR_CAP = 240
-DENSE_SLIDE_CHAR_CAP = 320
-TITLE_CHAR_CAP = 24
-TAKEAWAY_CHAR_CAP = 56
-ITEM_CHAR_CAP = 68
-CELL_CHAR_CAP = 30
-MAX_PILLS_PER_SLIDE = 5
-MAX_CODE_LINES = 8
-MAX_CODE_LINE_LEN = 66
-MIN_CONTENT_NOTES_LEN = 25
-
 
 def _visible_len(text: str) -> int:
-    """Count visible non-whitespace characters."""
+    """Count visible non-whitespace characters (reported for observation only)."""
     return len(re.sub(r"\s+", "", text))
 
 
@@ -115,7 +103,7 @@ def _check_table(tbl: object, loc: str, errors: list[str]) -> None:
 
 
 def _check_layout_fields(slide: dict, layout: str, loc: str, errors: list[str]) -> None:
-    """Validate required fields, cardinality bounds, and table geometry for each layout."""
+    """Validate required fields, renderer slot bounds, and table geometry for each layout."""
     if layout == "toc":
         items = slide.get("items")
         if not isinstance(items, list) or not (1 <= len(items) <= 8) or not all(_is_nonempty_str(x) for x in items):
@@ -197,18 +185,12 @@ def _check_layout_fields(slide: dict, layout: str, loc: str, errors: list[str]) 
             return
         left_code = left.get("code")
         right_code = right.get("code")
-        if left_code is not None and not isinstance(left_code, list):
+        if left_code is not None and (not isinstance(left_code, list) or not all(isinstance(x, str) for x in left_code)):
             errors.append(f"{loc}.left.code: must be a list of strings")
-        if right_code is not None and not isinstance(right_code, list):
+        if right_code is not None and (not isinstance(right_code, list) or not all(isinstance(x, str) for x in right_code)):
             errors.append(f"{loc}.right.code: must be a list of strings")
         if left_code and right_code:
             errors.append(f"{loc}: at most 1 code block allowed per case_walkthrough slide")
-        code = (left_code if isinstance(left_code, list) else []) or (right_code if isinstance(right_code, list) else [])
-        if len(code) > MAX_CODE_LINES:
-            errors.append(f"{loc}.code: {len(code)} lines exceeds cap {MAX_CODE_LINES}")
-        for li, line in enumerate(code):
-            if len(str(line)) > MAX_CODE_LINE_LEN:
-                errors.append(f"{loc}.code[{li}]: {len(str(line))} chars exceeds {MAX_CODE_LINE_LEN}")
 
         trace = slide.get("trace_steps")
         if trace is not None:
@@ -276,59 +258,12 @@ def _check_slide_structure(slide: dict, idx: int, errors: list[str]) -> None:
 
     _check_tones(slide, loc, errors)
 
-    title = str(slide.get("title") or "")
-    if not title.strip():
+    if not _is_nonempty_str(slide.get("title")):
         errors.append(f"{loc}: missing non-empty 'title'")
-    elif layout in CONTENT_LAYOUTS and _visible_len(title) > TITLE_CHAR_CAP:
-        errors.append(f"{loc}.title: {_visible_len(title)} chars exceeds cap {TITLE_CHAR_CAP}")
-
-    takeaway = str(slide.get("takeaway") or "")
-    if layout in CONTENT_LAYOUTS and takeaway and _visible_len(takeaway) > TAKEAWAY_CHAR_CAP:
-        errors.append(f"{loc}.takeaway: {_visible_len(takeaway)} chars exceeds cap {TAKEAWAY_CHAR_CAP}")
-
-    notes = str(slide.get("notes") or "").strip()
-    if layout in CONTENT_LAYOUTS and _visible_len(notes) < MIN_CONTENT_NOTES_LEN:
-        errors.append(f"{loc}.notes: speaker notes too short ({_visible_len(notes)} < {MIN_CONTENT_NOTES_LEN} chars)")
-    elif not notes:
+    if not _is_nonempty_str(slide.get("notes")):
         errors.append(f"{loc}.notes: speaker notes must be non-empty")
 
     _check_layout_fields(slide, layout, loc, errors)
-
-    if layout not in CONTENT_LAYOUTS:
-        return
-
-    skip = {"layout", "notes", "tone", "code", "mode", "highlight_rows", "col_weights", "dashed"}
-    strings = _collect_strings(slide, skip_keys=skip)
-    total_chars = sum(_visible_len(s) for _, s in strings)
-    cap = DENSE_SLIDE_CHAR_CAP if layout in DENSE_DATA_LAYOUTS else DEFAULT_SLIDE_CHAR_CAP
-    if total_chars > cap:
-        errors.append(f"{loc} ({layout}): total visible text {total_chars} chars exceeds cap {cap}")
-
-    for fpath, s in strings:
-        if ".rows[" in fpath or fpath.startswith("table.headers"):
-            if _visible_len(s) > CELL_CHAR_CAP:
-                errors.append(f"{loc}.{fpath}: cell '{s}' ({_visible_len(s)} chars) > {CELL_CHAR_CAP}")
-        elif fpath not in {"title", "takeaway"} and _visible_len(s) > ITEM_CHAR_CAP:
-            errors.append(f"{loc}.{fpath}: item ({_visible_len(s)} chars) exceeds cap {ITEM_CHAR_CAP}")
-
-    pill_count = 0
-    if layout == "case_walkthrough":
-        pill_count += int(bool((slide.get("left") or {}).get("badge")))
-        pill_count += int(bool((slide.get("right") or {}).get("badge")))
-    elif layout == "stage_funnel":
-        stages = slide.get("stages")
-        if isinstance(stages, list):
-            pill_count += sum(1 for st in stages if isinstance(st, dict) and st.get("metric"))
-    elif layout == "column_attribution":
-        cols = slide.get("columns")
-        if isinstance(cols, list):
-            pill_count += sum(1 for col in cols if isinstance(col, dict) and col.get("pill"))
-    elif layout == "roadmap_checklist" and slide.get("mode", "cards") == "cards":
-        cards = slide.get("cards")
-        if isinstance(cards, list):
-            pill_count += sum(1 for c in cards if isinstance(c, dict) and c.get("status"))
-    if pill_count > MAX_PILLS_PER_SLIDE:
-        errors.append(f"{loc}: pill badge count {pill_count} exceeds cap {MAX_PILLS_PER_SLIDE}")
 
 
 def lint_spec(spec: dict) -> dict:
@@ -405,7 +340,7 @@ def lint_spec(spec: dict) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Audit deck_spec.json against structural schema, density, and rotation gates.")
+    parser = argparse.ArgumentParser(description="Audit deck_spec.json against structural schema, table geometry, and layout rotation.")
     parser.add_argument("spec_path", type=Path, help="Path to deck_spec.json")
     parser.add_argument("--json", action="store_true", help="Emit JSON report")
     args = parser.parse_args(argv)
@@ -427,7 +362,7 @@ def main(argv: list[str] | None = None) -> int:
             for err in report["errors"]:
                 print(f"  - {err}", file=sys.stderr)
         else:
-            print(f"\n[OK] All {report['stats'].get('slide_count', 0)} slides passed Gate 2 lint.")
+            print(f"\n[OK] All {report['stats'].get('slide_count', 0)} slides passed Gate 2 structural lint.")
     return 0 if report["ok"] else 1
 
 

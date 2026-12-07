@@ -1,6 +1,6 @@
 # `deck_spec.json` 声明式规格与消费者契约
 
-`scripts/lint_spec.py`、`scripts/build_pptx.py` 与 `scripts/verify_pptx.py` 消费同一份 `deck_spec.json`。大模型不生成像素坐标、EMU 单位或 XML 字符串；下列每张 Schema 表按 **Dremig-QuickStart 四列契约**定义字段及真实消费者，无消费者的派生字段一律不落盘。
+`scripts/lint_spec.py`、`scripts/build_pptx.py`、`scripts/verify_pptx.py` 与 `scripts/render_preview.py` 消费同一份 `deck_spec.json`。大模型不生成像素坐标、EMU 单位或 XML 字符串；下列每张 Schema 表按 **Dremig-QuickStart 四列契约**定义字段及真实下游消费者，无消费者的字段不落盘。内容是否超出边框由 Gate 4 渲染器按实际 2D 边框检测，**无固定字数阈值**。
 
 ---
 
@@ -37,30 +37,24 @@
 
 ### 2.2 `metrics_evolution`（顶部 KPI + 左下原生表 + 右下收敛栏）
 
-可见字数上限：`<= 320`；标题 `<= 24` 字；导语 `<= 56` 字；单元格 `<= 30` 字；普通条目 `<= 68` 字。
-
 | 字段路径 | 类型与取值 | 意义 | 消费者 |
 |---|---|---|---|
 | `title` / `takeaway` | `str`（`title` 必填，`takeaway` 可选） | 页眉标题与结论横幅 | `lint_spec.py` · `layouts.py::render_metrics_evolution` |
-| `kpis[]` | `list[{value, label, detail?, tone?}]`（`1..4` 项） | 顶部大字指标卡 | `lint_spec.py` · `layouts.py::render_metrics_evolution` |
+| `kpis[]` | `list[{value, label, detail?, tone?}]`（`1..4` 项） | 顶部指标卡 | `lint_spec.py` · `layouts.py::render_metrics_evolution` |
 | `table` | `{title?, headers[], rows[][], col_weights?, highlight_rows?, footnote?}` | 左下原生 `<a:tbl>` 对照表 | `lint_spec.py::_check_table` · `layouts.py` · `verify_pptx.py` |
 | `summary` | `{title?, items[1..4]}` | 右下要点卡（字符串或 `{heading, text}`） | `lint_spec.py` · `layouts.py::render_metrics_evolution` |
-| `notes` | `str`（`>= 25` 字） | 演讲口播与数字口径补充 | `lint_spec.py` · `build_pptx.py` |
+| `notes` | `str`（必填，非空） | 演讲口播与数字口径补充 | `lint_spec.py` · `build_pptx.py` |
 
-### 2.3 `data_table`（全宽原生表 + 底部双结论卡）
-
-可见字数上限：`<= 320`。
+### 2.3 `data_table`（全宽原生表 + 底部结论卡）
 
 | 字段路径 | 类型与取值 | 意义 | 消费者 |
 |---|---|---|---|
 | `title` / `takeaway` | `str` | 页眉标题与结论横幅 | `lint_spec.py` · `layouts.py::render_data_table` |
 | `table` | `{headers[], rows[][], col_weights?, highlight_rows?}` | 全宽原生 `<a:tbl>` 表 | `lint_spec.py::_check_table` · `layouts.py` · `verify_pptx.py` |
 | `cards[]` | `list[{title, bullets[], tone?}]`（可选，`0..2` 项） | 表下方并列结论卡 | `lint_spec.py` · `layouts.py::render_data_table` |
-| `notes` | `str`（`>= 25` 字） | 演讲口播备注 | `lint_spec.py` · `build_pptx.py` |
+| `notes` | `str`（必填，非空） | 演讲口播备注 | `lint_spec.py` · `build_pptx.py` |
 
 ### 2.4 `pipeline_flow`（横向流程链 + 底部说明卡）
-
-可见字数上限：`<= 240`。
 
 | 字段路径 | 类型与取值 | 意义 | 消费者 |
 |---|---|---|---|
@@ -70,16 +64,12 @@
 
 ### 2.5 `case_walkthrough`（单案例左右解剖 + 底部过程条）
 
-可见字数上限：`<= 240`；左右两侧合计至多 `1` 个 `code` 块（`<= 8` 行，每行 `<= 66` 字符）。
-
 | 字段路径 | 类型与取值 | 意义 | 消费者 |
 |---|---|---|---|
-| `left` / `right` | `{badge?, tone?, bullets?, code?, callout?}` | 左右对比面板 | `lint_spec.py` · `layouts.py::render_case_walkthrough` |
+| `left` / `right` | `{badge?, tone?, bullets?, code?, callout?}` | 左右对比面板（`code` 最多 1 块） | `lint_spec.py` · `layouts.py::render_case_walkthrough` |
 | `trace_steps[]` | `list[{title, text}]`（可选，`0..5` 项） | 底部时序演化条 | `lint_spec.py` · `layouts.py::render_case_walkthrough` |
 
 ### 2.6 `stage_funnel`（2–5 列阶段递进卡 + 底部横幅）
-
-可见字数上限：`<= 240`。
 
 | 字段路径 | 类型与取值 | 意义 | 消费者 |
 |---|---|---|---|
@@ -88,15 +78,11 @@
 
 ### 2.7 `column_attribution`（2–4 列归因分析卡 + 底部胶囊）
 
-可见字数上限：`<= 240`。
-
 | 字段路径 | 类型与取值 | 意义 | 消费者 |
 |---|---|---|---|
 | `columns[]` | `list[{title, body, evidence?, pill?, tone?}]`（`2..4` 项） | 归因阐述与底部分类胶囊 | `lint_spec.py` · `layouts.py::render_column_attribution` |
 
 ### 2.8 `roadmap_checklist`（4 卡阶段计划或双区勾选清单）
-
-可见字数上限：`<= 240`。
 
 | 字段路径 | 类型与取值 | 意义 | 消费者 |
 |---|---|---|---|

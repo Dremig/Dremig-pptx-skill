@@ -10,7 +10,7 @@
     {
       "name": "dremig-pptx",
       "source": "./",
-      "description": "Enforces Gate-1 outline confirmation, deterministic schema/density/layout-rotation checks, native <a:tbl> OOXML tables, template font preservation, and whitespace verification.",
+      "description": "Enforces Gate-1 outline confirmation, deterministic schema/slot-bounds and layout-rotation checks, native <a:tbl> OOXML tables, template font preservation, and 2D rendered box-overflow verification.",
       "version": "0.1.0",
       "skills": [
         "./SKILL.md"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-LibreOffice OOXML-to-PNG slide renderer, whitespace analyzer, and contact-sheet builder."""
+"""OOXML-to-PNG slide renderer, 2D geometric text-overflow detector, and contact-sheet builder."""
 from __future__ import annotations
 
 import argparse
@@ -24,7 +24,6 @@ NS = {
 EMU_PER_PX = 9525.0
 CANVAS_W = 1280
 CANVAS_H = 720
-MIN_WHITESPACE_RATIO = 0.42
 
 CJK_FONT_CANDIDATES = (
     "/System/Library/Fonts/Hiragino Sans GB.ttc",
@@ -142,7 +141,16 @@ def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font, max_w: float) -> list
     return lines or [""]
 
 
-def _draw_txBody(draw: ImageDraw.ImageDraw, txBody, box: tuple[float, float, float, float], fonts: _FontCache, default_color=(30, 41, 59)) -> None:
+def _draw_txBody(
+    draw: ImageDraw.ImageDraw,
+    txBody,
+    box: tuple[float, float, float, float],
+    fonts: _FontCache,
+    default_color=(30, 41, 59),
+    *,
+    overflows: list[dict] | None = None,
+    header_pic_min_x: float | None = None,
+) -> None:
     if txBody is None:
         return
     x, y, w, h = box
@@ -157,7 +165,8 @@ def _draw_txBody(draw: ImageDraw.ImageDraw, txBody, box: tuple[float, float, flo
 
     rendered_paras: list[tuple[str, list[str], object, tuple[int, int, int], float, float]] = []
     total_h = 0.0
-    for pi, p in enumerate(txBody.findall("a:p", NS)):
+    first_text = ""
+    for p in txBody.findall("a:p", NS):
         pPr = p.find("a:pPr", NS)
         algn = pPr.get("algn", "l") if pPr is not None else "l"
         spc_bef = 0.0
@@ -170,6 +179,8 @@ def _draw_txBody(draw: ImageDraw.ImageDraw, txBody, box: tuple[float, float, flo
         txt = "".join((r.find("a:t", NS).text or "") for r in runs if r.find("a:t", NS) is not None)
         if not txt:
             continue
+        if not first_text:
+            first_text = txt
         r0 = runs[0]
         rPr = r0.find("a:rPr", NS)
         sz_pt = int(rPr.get("sz", "1400")) / 100.0 if rPr is not None and rPr.get("sz") else 14.0
@@ -185,6 +196,17 @@ def _draw_txBody(draw: ImageDraw.ImageDraw, txBody, box: tuple[float, float, flo
         total_h += p_h
         rendered_paras.append((algn, wrapped, font, color, spc_bef, line_h))
 
+    if rendered_paras and overflows is not None and wrap_attr != "none":
+        avail_h = max(0.0, h - mt - mb)
+        if total_h > avail_h + 2.0:
+            overflows.append({
+                "kind": "vertical_box_overflow",
+                "box_px": [round(x, 1), round(y, 1), round(w, 1), round(h, 1)],
+                "rendered_h_px": round(total_h, 1),
+                "avail_h_px": round(avail_h, 1),
+                "text": first_text[:36],
+            })
+
     if anchor == "ctr":
         cur_y = y + mt + max(0.0, (h - mt - mb - total_h) / 2.0)
     elif anchor == "b":
@@ -192,6 +214,8 @@ def _draw_txBody(draw: ImageDraw.ImageDraw, txBody, box: tuple[float, float, flo
     else:
         cur_y = y + mt
 
+    right_limit = header_pic_min_x - 8.0 if (header_pic_min_x is not None and y < 105) else CANVAS_W - 12.0
+    reported_horiz = False
     for algn, wrapped, font, color, spc_bef, line_h in rendered_paras:
         cur_y += spc_bef
         for wl in wrapped:
@@ -204,6 +228,14 @@ def _draw_txBody(draw: ImageDraw.ImageDraw, txBody, box: tuple[float, float, flo
                 tx = x + w - mr - tw
             else:
                 tx = x + ml
+            if wrap_attr == "none" and overflows is not None and not reported_horiz and tx + tw > right_limit:
+                overflows.append({
+                    "kind": "horizontal_nowrap_overflow",
+                    "right_edge_px": round(tx + tw, 1),
+                    "limit_px": round(right_limit, 1),
+                    "text": wl[:36],
+                })
+                reported_horiz = True
             draw.text((tx, cur_y), wl, fill=color, font=font)
             cur_y += line_h
 
@@ -247,6 +279,9 @@ def _render_tree(
     oy: float = 0.0,
     sx: float = 1.0,
     sy: float = 1.0,
+    *,
+    overflows: list[dict] | None = None,
+    header_pic_min_x: float | None = None,
 ) -> None:
     for node in list(container):
         tag = node.tag.split("}")[-1]
@@ -286,7 +321,14 @@ def _render_tree(
                 if dashed and line_col is not None:
                     _draw_dashed_rect(draw, x, y, x + w, y + h, line_col, max(1, int(round(line_w))))
 
-            _draw_txBody(draw, node.find("p:txBody", NS), (x, y, w, h), fonts)
+            _draw_txBody(
+                draw,
+                node.find("p:txBody", NS),
+                (x, y, w, h),
+                fonts,
+                overflows=overflows,
+                header_pic_min_x=header_pic_min_x,
+            )
         elif tag == "cxnSp":
             spPr = node.find("p:spPr", NS)
             box = _xfrm_box(spPr.find("a:xfrm", NS) if spPr is not None else None)
@@ -324,7 +366,13 @@ def _render_tree(
                     if lnB is not None and lnB.find("a:noFill", NS) is None:
                         bcol = _extract_fill(lnB, default_none=True) or (226, 232, 240)
                         draw.line((cur_x, cur_y + rh - 1, cur_x + cw, cur_y + rh - 1), fill=bcol, width=1)
-                    _draw_txBody(draw, tc.find("a:txBody", NS), (cur_x + 6, cur_y + 2, max(10.0, cw - 12), max(10.0, rh - 4)), fonts)
+                    _draw_txBody(
+                        draw,
+                        tc.find("a:txBody", NS),
+                        (cur_x, cur_y, cw, rh),
+                        fonts,
+                        overflows=overflows,
+                    )
                     cur_x += cw
                 cur_y += rh
         elif tag == "grpSp":
@@ -343,11 +391,11 @@ def _render_tree(
                     nsy = sy * (box[3] / ch0)
                     nox = ox + box[0] * sx - cx0 * nsx
                     noy = oy + box[1] * sy - cy0 * nsy
-                    _render_tree(img, draw, node, rels_map, zf, fonts, nox, noy, nsx, nsy)
+                    _render_tree(img, draw, node, rels_map, zf, fonts, nox, noy, nsx, nsy, overflows=overflows, header_pic_min_x=header_pic_min_x)
                 else:
-                    _render_tree(img, draw, node, rels_map, zf, fonts, ox, oy, sx, sy)
+                    _render_tree(img, draw, node, rels_map, zf, fonts, ox, oy, sx, sy, overflows=overflows, header_pic_min_x=header_pic_min_x)
             else:
-                _render_tree(img, draw, node, rels_map, zf, fonts, ox, oy, sx, sy)
+                _render_tree(img, draw, node, rels_map, zf, fonts, ox, oy, sx, sy, overflows=overflows, header_pic_min_x=header_pic_min_x)
 
 
 def _measure_whitespace_ratio(img: Image.Image) -> float:
@@ -363,11 +411,25 @@ def _measure_whitespace_ratio(img: Image.Image) -> float:
     return round(clean / total, 4)
 
 
-def render_pptx_previews(pptx_path: Path, out_dir: Path, *, min_whitespace: float = MIN_WHITESPACE_RATIO) -> dict:
+def _header_logo_left_x(spTree) -> float | None:
+    """Detect top-right logo pictures (excluding full-slide background images) to bound header titles."""
+    xs: list[float] = []
+    for node in list(spTree):
+        if node.tag.split("}")[-1] != "pic":
+            continue
+        spPr = node.find("p:spPr", NS)
+        box = _xfrm_box(spPr.find("a:xfrm", NS) if spPr is not None else None)
+        if box and box[1] < 105 and box[0] > 850 and box[2] < 400 and box[3] < 105:
+            xs.append(box[0])
+    return min(xs) if xs else None
+
+
+def render_pptx_previews(pptx_path: Path, out_dir: Path) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     fonts = _FontCache()
     slides_report: list[dict] = []
-    thumbs: list[tuple[str, float, Image.Image]] = []
+    thumbs: list[tuple[str, float, bool, int, Image.Image]] = []
+    total_overflows = 0
 
     with zipfile.ZipFile(pptx_path, "r") as zf:
         names = set(zf.namelist())
@@ -394,7 +456,7 @@ def render_pptx_previews(pptx_path: Path, out_dir: Path, *, min_whitespace: floa
         for idx, sp in enumerate(slide_parts, 1):
             rels_name = f"ppt/slides/_rels/{Path(sp).name}.rels"
             rels_map: dict[str, str] = {}
-            if rels_name in zf.namelist():
+            if rels_name in names:
                 rroot = etree.fromstring(zf.read(rels_name))
                 for rel in rroot.findall("rel:Relationship", NS):
                     if rel.get("TargetMode") == "External":
@@ -407,8 +469,19 @@ def render_pptx_previews(pptx_path: Path, out_dir: Path, *, min_whitespace: floa
             img = Image.new("RGB", (CANVAS_W, CANVAS_H), bg_col)
             draw = ImageDraw.Draw(img)
             spTree = sroot.find("p:cSld/p:spTree", NS)
+            slide_overflows: list[dict] = []
             if spTree is not None:
-                _render_tree(img, draw, spTree, rels_map, zf, fonts)
+                logo_x = _header_logo_left_x(spTree)
+                _render_tree(
+                    img,
+                    draw,
+                    spTree,
+                    rels_map,
+                    zf,
+                    fonts,
+                    overflows=slide_overflows,
+                    header_pic_min_x=logo_x,
+                )
 
             out_png = out_dir / f"slide_{idx:02d}.png"
             img.save(out_png)
@@ -416,18 +489,17 @@ def render_pptx_previews(pptx_path: Path, out_dir: Path, *, min_whitespace: floa
             texts = [t.text.strip() for t in sroot.findall(".//a:t", NS) if t.text and t.text.strip()]
             title = texts[0] if texts else f"Slide {idx}"
             is_struct = idx == 1 or idx == len(slide_parts) or ("01" in texts[:3] and "02" in texts[:6])
-            low_ws = (not is_struct) and ws < min_whitespace
+            total_overflows += len(slide_overflows)
             slides_report.append({
                 "slide": idx,
                 "title": title[:30],
                 "png": str(out_png),
                 "structural": is_struct,
                 "whitespace_ratio": ws,
-                "low_whitespace_warning": low_ws,
+                "overflows": slide_overflows,
             })
-            thumbs.append((f"P{idx:02d} {title[:18]}", ws, is_struct, img))
+            thumbs.append((f"P{idx:02d} {title[:18]}", ws, is_struct, len(slide_overflows), img))
 
-    # Build 2-column contact sheet
     if thumbs:
         tw, th = 600, 338
         cols = 2
@@ -439,26 +511,26 @@ def render_pptx_previews(pptx_path: Path, out_dir: Path, *, min_whitespace: floa
         sheet = Image.new("RGB", (sheet_w, sheet_h), (241, 245, 249))
         sdraw = ImageDraw.Draw(sheet)
         cap_font = fonts.get(16)
-        for i, (label, ws, is_struct, simg) in enumerate(thumbs):
+        for i, (label, ws, is_struct, n_ov, simg) in enumerate(thumbs):
             r, c = divmod(i, cols)
             x0 = pad + c * (tw + pad)
             y0 = pad + r * (th + cap_h + pad)
             tag = "structural slide" if is_struct else f"whitespace {ws * 100:.0f}%"
-            sdraw.text((x0, y0), f"{label}  ({tag})", fill=(30, 41, 59), font=cap_font)
+            ov_tag = f" | OVERFLOW x{n_ov}" if n_ov else ""
+            sdraw.text((x0, y0), f"{label}  ({tag}{ov_tag})", fill=(185, 28, 28) if n_ov else (30, 41, 59), font=cap_font)
             thumb = simg.resize((tw, th), Image.Resampling.LANCZOS)
             sheet.paste(thumb, (x0, y0 + 26))
-            sdraw.rectangle((x0, y0 + 26, x0 + tw - 1, y0 + 26 + th - 1), outline=(203, 213, 225), width=2)
+            sdraw.rectangle((x0, y0 + 26, x0 + tw - 1, y0 + 26 + th - 1), outline=(220, 38, 38) if n_ov else (203, 213, 225), width=2)
         sheet_path = out_dir / "contact_sheet.png"
         sheet.save(sheet_path)
     else:
         sheet_path = out_dir / "contact_sheet.png"
 
-    warnings = [row for row in slides_report if row["low_whitespace_warning"]]
     report = {
+        "ok": total_overflows == 0,
         "pptx": str(pptx_path),
         "contact_sheet": str(sheet_path),
-        "min_whitespace_threshold": min_whitespace,
-        "low_whitespace_slides": [w["slide"] for w in warnings],
+        "overflow_count": total_overflows,
         "slides": slides_report,
     }
     (out_dir / "visual_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -466,14 +538,13 @@ def render_pptx_previews(pptx_path: Path, out_dir: Path, *, min_whitespace: floa
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Render OOXML .pptx slides to PNGs + contact_sheet.png.")
+    parser = argparse.ArgumentParser(description="Render OOXML .pptx slides to PNGs + contact_sheet.png and check 2D box overflow.")
     parser.add_argument("pptx", type=Path, help="Input .pptx file")
     parser.add_argument("-o", "--output-dir", type=Path, required=True, help="Output directory")
-    parser.add_argument("--min-whitespace", type=float, default=MIN_WHITESPACE_RATIO, help="Content-zone whitespace threshold")
     args = parser.parse_args(argv)
-    rep = render_pptx_previews(args.pptx, args.output_dir, min_whitespace=args.min_whitespace)
+    rep = render_pptx_previews(args.pptx, args.output_dir)
     print(json.dumps(rep, ensure_ascii=False, indent=2))
-    return 0
+    return 0 if rep["ok"] else 1
 
 
 if __name__ == "__main__":

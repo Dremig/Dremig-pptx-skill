@@ -89,7 +89,7 @@ def main() -> int:
     showcase_dir = SKILL_ROOT / "examples" / "showcase"
     prev_dir = build_dir / "preview"
     vis = render_pptx_previews(out_pptx, prev_dir)
-    assert not vis["low_whitespace_slides"], vis["low_whitespace_slides"]
+    assert vis["ok"], vis["slides"]
 
     showcase_dir.mkdir(parents=True, exist_ok=True)
     # Copy generated contact_sheet.png into examples/showcase/
