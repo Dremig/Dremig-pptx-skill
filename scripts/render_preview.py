@@ -148,6 +148,7 @@ def _draw_txBody(draw: ImageDraw.ImageDraw, txBody, box: tuple[float, float, flo
     x, y, w, h = box
     bodyPr = txBody.find("a:bodyPr", NS)
     anchor = bodyPr.get("anchor", "t") if bodyPr is not None else "t"
+    wrap_attr = bodyPr.get("wrap", "square") if bodyPr is not None else "square"
     ml = int(bodyPr.get("lIns", "38100")) / EMU_PER_PX if bodyPr is not None else 4.0
     mr = int(bodyPr.get("rIns", "38100")) / EMU_PER_PX if bodyPr is not None else 4.0
     mt = int(bodyPr.get("tIns", "19050")) / EMU_PER_PX if bodyPr is not None else 2.0
@@ -178,7 +179,7 @@ def _draw_txBody(draw: ImageDraw.ImageDraw, txBody, box: tuple[float, float, flo
         mono = any(m in face.lower() for m in ("consolas", "menlo", "mono"))
         color = _extract_fill(rPr, default_none=True) or default_color
         font = fonts.get(size_px, mono=mono)
-        wrapped = _wrap_text(draw, txt, font, avail_w)
+        wrapped = txt.split("\n") if wrap_attr == "none" else _wrap_text(draw, txt, font, avail_w)
         line_h = max(12.0, size_px * 1.24)
         p_h = spc_bef + len(wrapped) * line_h
         total_h += p_h
@@ -369,10 +370,27 @@ def render_pptx_previews(pptx_path: Path, out_dir: Path, *, min_whitespace: floa
     thumbs: list[tuple[str, float, Image.Image]] = []
 
     with zipfile.ZipFile(pptx_path, "r") as zf:
-        slide_parts = sorted(
-            (n for n in zf.namelist() if n.startswith("ppt/slides/slide") and n.endswith(".xml")),
-            key=lambda s: int(s.rsplit("slide", 1)[1].split(".", 1)[0]),
-        )
+        names = set(zf.namelist())
+        if "ppt/presentation.xml" in names and "ppt/_rels/presentation.xml.rels" in names:
+            pres = etree.fromstring(zf.read("ppt/presentation.xml"))
+            pres_rels = etree.fromstring(zf.read("ppt/_rels/presentation.xml.rels"))
+            rid_to_target = {}
+            for rel in pres_rels.findall("rel:Relationship", NS):
+                if rel.get("TargetMode") == "External":
+                    continue
+                raw_tgt = rel.get("Target", "")
+                resolved = raw_tgt.lstrip("/") if raw_tgt.startswith("/") else posixpath.normpath(f"ppt/{raw_tgt}").lstrip("/")
+                rid_to_target[rel.get("Id", "")] = resolved
+            slide_parts = [
+                rid_to_target[sld.get(f"{{{NS['r']}}}id", "")]
+                for sld in pres.findall("p:sldIdLst/p:sldId", NS)
+                if rid_to_target.get(sld.get(f"{{{NS['r']}}}id", "")) in names
+            ]
+        else:
+            slide_parts = sorted(
+                (n for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml")),
+                key=lambda s: int(s.rsplit("slide", 1)[1].split(".", 1)[0]),
+            )
         for idx, sp in enumerate(slide_parts, 1):
             rels_name = f"ppt/slides/_rels/{Path(sp).name}.rels"
             rels_map: dict[str, str] = {}

@@ -236,6 +236,10 @@ def test_template_inheritance_preserves_fonts_and_slims_fntdata(tmp_path: Path) 
     assert ver["native_tables"] >= 2
     assert "Custom Sans Test" in ver["observed_faces"]
 
+    tmpl_prev = render_pptx_previews(out, tmp_path / "tmpl_prev")
+    assert tmpl_prev["slides"][-1]["structural"] is True
+    assert not tmpl_prev["low_whitespace_slides"], tmpl_prev["slides"]
+
 
 @pytest.mark.skipif(not (OPTIONAL_TEMPLATE_PATH and OPTIONAL_TEMPLATE_PATH.is_file()), reason="Optional external template env var not set")
 def test_external_template_read_only_cloning(tmp_path: Path) -> None:

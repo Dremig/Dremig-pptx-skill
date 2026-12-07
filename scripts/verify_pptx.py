@@ -82,12 +82,26 @@ def verify_pptx(
 
         pres = etree.fromstring(zf.read("ppt/presentation.xml"))
         sld_ids = pres.findall("p:sldIdLst/p:sldId", NS)
-        slide_parts = sorted(
+        all_xml_slide_parts = sorted(
             (n for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml")),
             key=lambda s: int(s.rsplit("slide", 1)[1].split(".", 1)[0]),
         )
-        if len(sld_ids) != len(slide_parts):
-            errors.append(f"presentation sldIdLst count ({len(sld_ids)}) != ppt/slides/*.xml count ({len(slide_parts)})")
+        pres_rels = etree.fromstring(zf.read("ppt/_rels/presentation.xml.rels"))
+        rid_to_target = {
+            rel.get("Id", ""): _resolve_rel_target("ppt/_rels/presentation.xml.rels", rel.get("Target", ""))
+            for rel in pres_rels.findall("rel:Relationship", NS)
+            if rel.get("TargetMode") != "External"
+        }
+        ordered_slide_parts = [
+            rid_to_target[s.get(f"{{{NS['r']}}}id", "")]
+            for s in sld_ids
+            if rid_to_target.get(s.get(f"{{{NS['r']}}}id", "")) in names
+        ]
+        if len(ordered_slide_parts) != len(sld_ids) or set(ordered_slide_parts) != set(all_xml_slide_parts):
+            errors.append(
+                f"presentation sldIdLst targets ({len(ordered_slide_parts)}) != ppt/slides/*.xml ({len(all_xml_slide_parts)})"
+            )
+        slide_parts = ordered_slide_parts if len(ordered_slide_parts) == len(all_xml_slide_parts) else all_xml_slide_parts
 
         notes_parts = [n for n in names if n.startswith("ppt/notesSlides/notesSlide") and n.endswith(".xml")]
         if len(notes_parts) != len(slide_parts):
