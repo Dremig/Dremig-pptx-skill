@@ -1,6 +1,6 @@
 # Dremig PPTX Skill (`dremig-pptx`)
 
-面向工程与学术汇报的声明式原生 `.pptx` Agent Skill（兼容 Claude Code、Codex、Cursor 与 Antigravity）。大模型只提炼结论并填写声明式 `deck_spec.json`；确定性 Python 引擎执行大纲确认、结构校验、`2x` 代码 diff/比例对比图渲染、原生 `<a:tbl>` OOXML 编译、2D 溢出检测及零上下文盲听观众视角审片，同步生成同源讲稿。
+面向工程与科研汇报的 `.pptx` 生成技能（兼容 Claude Code、Codex、Cursor 与 Antigravity）。Agent 负责提炼结论与输出声明式 `deck_spec.json`；Python 脚本执行结构校验、高分辨率图表渲染、原生 `.pptx` 编译、文本框溢出检查与同源讲稿生成，并配合独立观众视角复核消除汇报盲区。
 
 ![Before vs After Comparison](examples/showcase/before_after.png)
 
@@ -14,10 +14,10 @@ git clone https://github.com/Dremig/Dremig-pptx-skill.git && bash Dremig-pptx-sk
 
 ## 导航
 
-| 路径 | 内容 | 入口 |
+| 路径 | 职责 | 入口 |
 |---|---|---|
-| [`SKILL.md`](SKILL.md) | Agent 激活入口：Gate 1–5 五重门禁工作流与 CLI 契约 | [SKILL.md](SKILL.md) |
-| [`references/`](references/narrative-rules.md) | 视觉优先与盲审规范；四列表消费者 Schema 定义 | [narrative-rules.md](references/narrative-rules.md) · [spec-schema.md](references/spec-schema.md) |
-| [`examples/`](examples/sample_spec.json) | 10 页分布式存储教学样例（含代码 diff 与比例图）与缩略图 | [sample_spec.json](examples/sample_spec.json) · [contact_sheet.png](examples/showcase/contact_sheet.png) |
-| [`scripts/`](scripts/lint_spec.py) | `lint_spec.py` · `render_figures.py` · `build_pptx.py` · `verify_pptx.py` · `render_preview.py` · `extract_audience_view.py` | [lint_spec.py](scripts/lint_spec.py) · [render_figures.py](scripts/render_figures.py) |
-| [`tests/`](tests/test_pipeline.py) | 结构契约、高清图嵌入、2D 溢出、盲审视图与母版行为测试 | [test_pipeline.py](tests/test_pipeline.py) |
+| [`SKILL.md`](SKILL.md) | Agent 工作入口：五步生成与校验流程及命令行用法 | [SKILL.md](SKILL.md) |
+| [`references/`](references/narrative-rules.md) | 叙事与图文配合规范；`deck_spec.json` 四列表字段契约 | [narrative-rules.md](references/narrative-rules.md) · [spec-schema.md](references/spec-schema.md) |
+| [`examples/`](examples/sample_spec.json) | 10 页分布式存储样例规格（含代码差异图与对比柱图）及预览图 | [sample_spec.json](examples/sample_spec.json) · [contact_sheet.png](examples/showcase/contact_sheet.png) |
+| [`scripts/`](scripts/lint_spec.py) | 校验、制图、编译、验收、预览渲染与观众视角导出脚本 | [lint_spec.py](scripts/lint_spec.py) · [build_pptx.py](scripts/build_pptx.py) |
+| [`tests/`](tests/test_pipeline.py) | 结构校验、图表嵌入、溢出检测、视角导出与母版继承测试 | [test_pipeline.py](tests/test_pipeline.py) |

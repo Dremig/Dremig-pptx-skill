@@ -28,7 +28,7 @@
 
 | `kind` 取值 | 必填与可选字段 | 意义 | 消费者 |
 |---|---|---|---|
-| `"code_diff"` | `file`, `tag?`, `tag_tone?`, `hunks[{header?, gap?, lines[{no?, op?, code}]}]`（`1..4` 段，`op` 为 `" "` / `"+"` / `"-"` / `"!"`） | 渲染带文件路径头、行号槽、增删 highlight 色带与跨函数折叠提示的高清 diff 图 | `lint_spec.py::_check_figure` · `render_figures.py::_render_code_diff` · `verify_pptx.py` |
+| `"code_diff"` | `file`, `tag?`, `tag_tone?`, `hunks[{header?, gap?, lines[{no?, op?, code}]}]`（`1..4` 段，`op` 为 `" "` / `"+"` / `"-"` / `"!"`） | 渲染带文件路径栏、行号槽、增删高亮与段间间隔说明的高清代码差异图 | `lint_spec.py::_check_figure` · `render_figures.py::_render_code_diff` · `verify_pptx.py` |
 | `"bar_compare"` | `title?`, `max_value?`, `items[{label, value, display, tone?}]`（`2..5` 项，`value >= 0`） | 渲染横向进度比例对比图 | `lint_spec.py::_check_figure` · `render_figures.py::_render_bar_compare` · `verify_pptx.py` |
 | `"image"` | `path`, `caption?`（相对路径以 `spec` 所在目录为基准） | 等比嵌合外部高精度 PNG/截图并加边框与图注 | `lint_spec.py::_check_figure` · `render_figures.py::_render_image_figure` · `verify_pptx.py` |
 
@@ -52,7 +52,7 @@
 | 字段路径 | 类型与取值 | 意义 | 消费者 |
 |---|---|---|---|
 | `title` / `takeaway` | `str`（`title` 必填，`takeaway` 可选） | 页眉标题与结论横幅 | `lint_spec.py` · `layouts.py::render_metrics_evolution` |
-| `kpis[]` | `list[{value, label, detail?, tone?}]`（`1..4` 项，建议省略 `detail` 保持两行清爽） | 顶部指标卡 | `lint_spec.py` · `layouts.py::render_metrics_evolution` |
+| `kpis[]` | `list[{value, label, detail?, tone?}]`（`1..4` 项，无独立增量信息时省略 `detail`） | 顶部指标卡 | `lint_spec.py` · `layouts.py::render_metrics_evolution` |
 | `table` | `{title?, headers[], rows[][], col_weights?, highlight_rows?, footnote?}` | 左下原生 `<a:tbl>` 对照表 | `lint_spec.py::_check_table` · `layouts.py` · `verify_pptx.py` |
 | `summary` | `{title?, items[1..4]}` | 右下要点卡（字符串或 `{heading, text}`） | `lint_spec.py` · `layouts.py::render_metrics_evolution` |
 | `notes` | `str`（必填，非空） | 演讲口播与数字口径补充 | `lint_spec.py` · `build_pptx.py` |

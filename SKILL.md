@@ -9,43 +9,45 @@ description: >-
   or template a PPT, PPTX, slide deck, research group update, or technical review.
 ---
 
-# Dremig PPTX Skill（五重门禁原生汇报工作流）
+# Dremig PPTX Skill
 
-将工程与科研工作转为**外部受众 5 秒看懂、视觉信息密、零溢出、真原生可编辑**的 `.pptx` 与同源讲稿。大模型**不得手算像素或 SVG 坐标**，只负责提炼结论与输出声明式 JSON；确定性 Python 脚本负责结构契约校验、高分辨率代码 diff/柱状图渲染、原生 OOXML 编译与 2D 渲染溢出检验。
+将工程与科研材料整理为结构清晰、可直接编辑的原生 `.pptx` 与配套讲稿。Agent 只负责提炼结论和编写声明式 `deck_spec.json`，不手算像素坐标或拼装底层图形 XML；Python 脚本负责结构检查、图表渲染、`.pptx` 编译及几何溢出检查。
 
-> **路径说明**：将 `<skill_dir>` 替换为本 `SKILL.md` 所在目录的绝对路径。叙事与视觉原则见 [references/narrative-rules.md](references/narrative-rules.md)，JSON 字段与消费者契约见 [references/spec-schema.md](references/spec-schema.md)。
-
----
-
-## 强制五步门禁工作流
-
-### Gate 1 · 信息边界、视觉表达与大纲锁定（Agent + 用户，**必停**）
-
-读取实验产物或原始材料后，**仅输出一页大纲方案供用户确认**，不得提前生成 `.json` 或 `.pptx`：
-
-1. **信息边界裁剪**：调试排障流水账与未完成中间态默认不进入正文；只引用已完成且附带完整分母的数据，同套题集分母贯穿前后。
-2. **能图不字 · 单句单意 · 零冗余注释**：
-   - 案例改动对比优先声明 `figure`（`code_diff` 渲染文件路径、行号槽、红绿增删色带与跨函数行数折叠条；`bar_compare` 渲染定量横向对比图），**绝不往代码框塞作者解释性 `//` 注释或干瘪纯文本框**。
-   - **单句只讲一层意思，图文明确分工**：正文中每句话必须一口气顺畅读完，**严禁用分号（`；`）或长括号往同一句硬塞多层背景台账、抽样细节与结论**；上方图表已有具体数字时，下方文字只写因果判断，不重抄分子分母。
-   - KPI 指标卡默认 `value + label` 两行即可自明，不写同义重复的第三行说明；内部代号映射进 `meta.glossary`，正文一律使用受众所在领域的清晰自然汉语，**严禁自造电报式缩略词或与受众领域撞车的双关行话**。
-3. **明确暂停**：**仅当用户确认大纲后，才可进入 Gate 2–5。**
+> 将 `<skill_dir>` 替换为本 `SKILL.md` 所在目录的绝对路径。汇报内容与图文表达规范见 [references/narrative-rules.md](references/narrative-rules.md)，JSON 字段与消费脚本见 [references/spec-schema.md](references/spec-schema.md)。
 
 ---
 
-### Gate 2 · 确定性结构契约校验（`scripts/lint_spec.py`）
+## 工作流程
+
+### 步骤 1 · 拟定大纲并请用户确认
+
+读取实验结果或原始材料后，先输出一页汇报大纲，交由用户确认。用户确认前不生成 `deck_spec.json` 或 `.pptx`。大纲遵循 [references/narrative-rules.md](references/narrative-rules.md)，需写明三项内容：
+
+1. 每页的标题判断、主要论点以及拟采用的图或表形式；
+2. 需要从文中拿掉的零散排障过程或尚未完成的结果；
+3. 内部代号到听众通用表述的映射关系（后续写入 `meta.glossary`）。
+
+---
+
+### 步骤 2 · 校验 `deck_spec.json` 结构（`scripts/lint_spec.py`）
+
+按照 [references/spec-schema.md](references/spec-schema.md) 写出 `deck_spec.json` 后，执行结构校验：
 
 ```bash
 python3 "<skill_dir>/scripts/lint_spec.py" "<work_dir>/deck_spec.json"
 ```
 
-校验必填字段、版式槽位基数、`tone` 枚举、原生 `<a:tbl>` 矩形齐整性、`figure`（`code_diff`/`bar_compare`/`image`）声明完整性及相邻内容页版式防重（不设硬编码字数上限或词表过滤）。
+脚本检查必填字段、各版式的组件数量范围、配色值、表格列数齐整性、图表字段完整性以及相邻内容页版式是否重复，不设硬编码字数上限或词汇过滤表。
 
 ---
 
-### Gate 3 · 高清制图与原生 OOXML 编译（`build_pptx.py` + `verify_pptx.py`）
+### 步骤 3 · 编译 `.pptx` 与同源讲稿（`build_pptx.py` + `verify_pptx.py`）
+
+若用户提供了参考 `.pptx` 母版，先探查画布尺寸、各角色页索引与主字体，再执行编译和文件检查：
 
 ```bash
-python3 "<skill_dir>/scripts/inspect_template.py" "<template.pptx>"  # 可选：探查参考母版
+python3 "<skill_dir>/scripts/inspect_template.py" "<template.pptx>"
+
 python3 "<skill_dir>/scripts/build_pptx.py" "<work_dir>/deck_spec.json" \
   -o "<out_dir>/deck.pptx" \
   [--template "<template.pptx>"] \
@@ -54,23 +56,25 @@ python3 "<skill_dir>/scripts/build_pptx.py" "<work_dir>/deck_spec.json" \
 python3 "<skill_dir>/scripts/verify_pptx.py" "<out_dir>/deck.pptx" --spec "<work_dir>/deck_spec.json"
 ```
 
-将声明式 `figure` 渲染为 `2x` 高分辨率 PNG 嵌入原生 `<p:pic>`，同时生成真 `<a:tbl>` 表格、同字族 `<a:latin>/<a:ea>/<a:cs>` 绑定及严格同源讲稿。
+编译器将声明式图表渲染为高分辨率 PNG 嵌入幻灯片，生成可编辑原生表格并统一中西文字体声明，同时输出与幻灯片数字、术语一致的 Markdown 讲稿。
 
 ---
 
-### Gate 4 · 缩略图渲染与 2D 几何溢出校验（`render_preview.py`）
+### 步骤 4 · 渲染预览与溢出检查（`render_preview.py`）
+
+按播放顺序直接读取 `.pptx` 渲染逐页 PNG 与总览图 `contact_sheet.png`，并按实际字号与字宽检测每个文本框、表格单元格和单行标题是否超出边框：
 
 ```bash
 python3 "<skill_dir>/scripts/render_preview.py" "<out_dir>/deck.pptx" -o "<work_dir>/preview"
 ```
 
-按 `<p:sldIdLst>` 播放顺序渲染逐页 PNG 与 `contact_sheet.png`，按实际字号与渲染字宽检测每个文本框、单元格与不折行标题是否越界溢出（存在溢出即非零退出）。
+存在任何溢出时脚本以非零退出码返回；此时应精简次要条目、调整 `col_weights` 或将背景补充移入 `notes` 讲稿，不得靠生造简称凑宽度。
 
 ---
 
-### Gate 5 · 零上下文盲听观众视角审片（`extract_audience_view.py` + 隔离审片子 Agent）
+### 步骤 5 · 观众视角独立复核（`extract_audience_view.py` + 只读子 Agent）
 
-**作者往往受困于“知识的诅咒”而误以为幻灯片自明**。交付前必须剥离全部作者背景生成纯投影视图：
+制作者往往因熟悉背景而忽略投影画面本身是否交代清楚。交付前导出不含演讲备注的纯画面视图（连续汇报时用 `--prev-pptx` 附带上期结尾与计划页）：
 
 ```bash
 python3 "<skill_dir>/scripts/extract_audience_view.py" "<out_dir>/deck.pptx" \
@@ -78,11 +82,12 @@ python3 "<skill_dir>/scripts/extract_audience_view.py" "<out_dir>/deck.pptx" \
   [--prev-pptx "<prev_meeting.pptx>"]
 ```
 
-随后**拉起独立的零上下文子 Agent（禁止读取任何源码、`deck_spec.json` 或 `讲稿.md`）**，仅凭 `preview/slide_*.png`、`audience_view.md`（及目标受众画像与上期对比页）独立挑刺，核查五项并修完复检后再交付：
-1. **无解释数字与突兀分母**：是否存在未定义分母、混用两套样本总数或缺具体对比基准的占比；
-2. **领域歧义词与行话**：在目标受众语境中是否易误解（如代号、`给报错` 等模糊短语或内部简称）；
-3. **冗余小字注释与代码注水**：是否有同义重复的卡片小字、代码里的解释性注释；
-4. **可视觉化纯文字**：大段代码或数字比较是否应改用 `code_diff` / `bar_compare` 图像；
-5. **跨期口径连续性**：回应上期问题或计划表时，表述与数字是否与上期实物一致。
+随后启动一个**不读取代码仓库、原始材料与讲稿**的独立只读子 Agent，仅根据逐页 `slide_*.png` 与 `audience_view.md` 模拟目标听众审阅以下五项：
 
-> **Gate 5 修订分流红线**：盲审指出的核心概念缺失（如未交代评测模型或输入条件）用几个字在标题或标签点明；次要台账解释（如某次抽测子样本数量、少数报错案例明细、历史判分口径微调）**一律写入 `notes` 讲稿或 `qa`，不得为回应细枝末节而把幻灯片正文改成分号/括号长难句**。
+1. **数字与对比基准**：所有占比和数量是否写清了对应范围与对比基准，前后数据能否互相印证；
+2. **术语自明性**：是否存在脱离项目内部语境就容易混淆或产生歧义的词；
+3. **图文配合**：文本中大段罗列的数据或代码变化是否更适合改为图或表，图表旁文字是否做到因果解释而不重复图表内容；
+4. **卡片与代码整洁度**：是否存在重复标题的冗余小字，或在代码片段中夹带汇报者自拟的解释注释；
+5. **跨期一致性**：回应上期问题或延续计划时，口径与上期原件是否一致。
+
+复核中发现核心概念缺失，直接在画面短语中补明；次要背景解释统一放入 `notes` 或 `qa`，不往正文塞入复杂长句。修改后重跑步骤 2–4 确认零溢出再交付。
