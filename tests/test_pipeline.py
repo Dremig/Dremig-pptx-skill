@@ -1,0 +1,220 @@
+"""Behavioral tests for dremig-pptx four-gate pipeline."""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+from lxml import etree
+from pptx import Presentation
+from pptx.oxml.ns import qn
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from build_pptx import build_deck  # noqa: E402
+from inspect_template import inspect_template  # noqa: E402
+from lint_spec import lint_spec  # noqa: E402
+from ooxml_helpers import add_box, add_text_box, THEMES  # noqa: E402
+from render_preview import render_pptx_previews  # noqa: E402
+from verify_pptx import verify_pptx  # noqa: E402
+
+SAMPLE_SPEC_PATH = REPO_ROOT / "examples" / "sample_spec.json"
+OPTIONAL_TEMPLATE_PATH = Path(os.environ["DREMIG_PPTX_TEST_TEMPLATE"]) if os.environ.get("DREMIG_PPTX_TEST_TEMPLATE") else None
+OPTIONAL_TEMPLATE_FONT = os.environ.get("DREMIG_PPTX_TEST_FONT")
+
+
+def _sample_spec() -> dict:
+    return json.loads(SAMPLE_SPEC_PATH.read_text(encoding="utf-8"))
+
+
+def test_sample_spec_passes_lint() -> None:
+    rep = lint_spec(_sample_spec())
+    assert rep["ok"], rep["errors"]
+
+
+@pytest.mark.parametrize(
+    "bad_text,expected_fragment",
+    [
+        ("已在 Stage 03 跑通", "stage_ref"),
+        ("通过 R1-R3 校验", "alpha_code"),
+        ("查看 cache_worker.py 日志", "source_file_ext"),
+        ("启用 --fast-evict 运行", "cli_flag"),
+        ("遇到 HTTP 404 与 OOM 恢复", "ops_noise"),
+        ("全部落地赋能存储升级", "banned hype phrase"),
+    ],
+)
+def test_lint_rejects_jargon_ops_noise_and_hype(bad_text: str, expected_fragment: str) -> None:
+    spec = _sample_spec()
+    spec["slides"][4]["takeaway"] = bad_text
+    rep = lint_spec(spec)
+    assert not rep["ok"]
+    assert any(expected_fragment in err for err in rep["errors"]), rep["errors"]
+
+
+def test_lint_enforces_consecutive_layout_rotation_and_density() -> None:
+    spec = _sample_spec()
+    # Two adjacent data_table slides -> must fail
+    spec["slides"][4] = copy.deepcopy(spec["slides"][3])
+    rep = lint_spec(spec)
+    assert not rep["ok"]
+    assert any("consecutive content slides cannot share layout" in err for err in rep["errors"])
+
+    # Exceeding 240 visible chars on pipeline_flow -> must fail
+    spec2 = _sample_spec()
+    spec2["slides"][4]["cards"][0]["body"] = "这是一段故意拉长到远超单项与单页字符限制的冗长废话内容" * 6
+    rep2 = lint_spec(spec2)
+    assert not rep2["ok"]
+    assert any("exceeds cap" in err for err in rep2["errors"])
+
+    # >8 lines in code snippet -> must fail
+    spec3 = _sample_spec()
+    spec3["slides"][5]["left"]["code"] = [f"line_{i}();" for i in range(10)]
+    rep3 = lint_spec(spec3)
+    assert not rep3["ok"]
+    assert any("lines exceeds cap" in err for err in rep3["errors"])
+
+
+def test_standalone_build_verify_and_whitespace(tmp_path: Path) -> None:
+    spec = _sample_spec()
+    out_pptx = tmp_path / "standalone.pptx"
+    out_notes = tmp_path / "notes.md"
+    build_deck(spec, out_pptx, theme_name="academic-blue", notes_out=out_notes)
+
+    ver = verify_pptx(out_pptx, spec_path=SAMPLE_SPEC_PATH, max_mb=2.0)
+    assert ver["ok"], ver["errors"]
+    assert ver["slides"] == len(spec["slides"])
+    assert ver["notes"] == len(spec["slides"])
+    assert ver["native_tables"] >= 2
+    assert "Microsoft YaHei" in ver["observed_faces"]
+
+    prev = render_pptx_previews(out_pptx, tmp_path / "preview")
+    assert Path(prev["contact_sheet"]).is_file()
+    assert not prev["low_whitespace_slides"], prev["slides"]
+    assert all(row["whitespace_ratio"] >= 0.42 for row in prev["slides"] if not row["structural"])
+    notes_md = out_notes.read_text(encoding="utf-8")
+    assert "备用：可能被问到的问题" in notes_md
+    assert "数字出处" in notes_md
+
+
+def _make_synthetic_template(path: Path, *, font_name: str = "Custom Sans Test") -> None:
+    """Create a 4-slide template (cover, toc, content chrome, closing) plus an oversized font blob."""
+    prs = Presentation()
+    prs.slide_width = 1280 * 9525
+    prs.slide_height = 720 * 9525
+    theme = THEMES["academic-blue"]
+    blank = prs.slide_layouts[6]
+
+    # Slide 0: Cover
+    s0 = prs.slides.add_slide(blank)
+    add_box(s0, 0, 0, 1280, 720, fill="1E3A8A", line=None, radius=None)
+    add_text_box(s0, 80, 200, 1000, 80, [{"text": "Template Title", "size": 32, "bold": True, "color": "FFFFFF"}], theme)
+    add_text_box(s0, 80, 300, 900, 50, [{"text": "Template Subtitle", "size": 18, "color": "DBEAFE"}], theme)
+    add_text_box(s0, 80, 440, 700, 40, [{"text": "Author | 2026", "size": 14, "color": "CBD5E1"}], theme)
+
+    # Slide 1: TOC
+    s1 = prs.slides.add_slide(blank)
+    for i in range(6):
+        add_text_box(s1, 500, 90 + i * 80, 60, 60, [{"text": f"0{i+1}", "size": 24, "bold": True, "color": "2563EB"}], theme)
+        add_text_box(s1, 580, 90 + i * 80, 500, 60, [{"text": f"Section {i+1}", "size": 18, "color": "1E293B"}], theme)
+
+    # Slide 2: Content chrome
+    s2 = prs.slides.add_slide(blank)
+    add_box(s2, 0, 0, 1280, 92, fill="F3F5F8", line=None, radius=None)
+    add_box(s2, 34, 24, 8, 44, fill="327BFA", line=None, radius=None)
+    add_text_box(s2, 54, 18, 1000, 56, [{"text": "Content Chrome Title", "size": 24, "bold": True, "color": "327BFA"}], theme)
+    add_text_box(s2, 950, 684, 300, 30, [{"text": "Short 03", "size": 10, "color": "64748B"}], theme)
+    add_text_box(s2, 64, 150, 800, 300, [{"text": "Old content placeholder to drop", "size": 16, "color": "1E293B"}], theme)
+
+    # Slide 3: Closing
+    s3 = prs.slides.add_slide(blank)
+    add_box(s3, 0, 0, 1280, 720, fill="1E3A8A", line=None, radius=None)
+    add_text_box(s3, 120, 260, 400, 80, [{"text": "THANKS", "size": 40, "bold": True, "color": "FFFFFF"}], theme)
+
+    # Override all typeface slots in template to custom font_name
+    for sl in prs.slides:
+        for shp in sl.shapes:
+            if not shp.has_text_frame:
+                continue
+            for p in shp.text_frame.paragraphs:
+                for r in p.runs:
+                    rPr = r._r.get_or_add_rPr()
+                    for slot in ("a:latin", "a:ea", "a:cs"):
+                        el = rPr.find(qn(slot))
+                        if el is None:
+                            el = etree.SubElement(rPr, qn(slot))
+                        el.set("typeface", font_name)
+
+    prs.save(str(path))
+
+    # Inject a 2.5 MB dummy embedded font part to verify font slimmer removes >1MB .fntdata cleanly
+    raw_tmp = path.with_suffix(".raw.pptx")
+    with zipfile.ZipFile(path, "r") as zin, zipfile.ZipFile(raw_tmp, "w", compression=zipfile.ZIP_STORED) as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename == "ppt/_rels/presentation.xml.rels":
+                rroot = etree.fromstring(data)
+                etree.SubElement(
+                    rroot,
+                    "Relationship",
+                    Id="rId99",
+                    Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font",
+                    Target="fonts/font1.fntdata",
+                )
+                data = etree.tostring(rroot, xml_declaration=True, encoding="UTF-8", standalone=True)
+            elif info.filename == "ppt/presentation.xml":
+                proot = etree.fromstring(data)
+                elst = etree.SubElement(proot, qn("p:embeddedFontLst"))
+                ef = etree.SubElement(elst, qn("p:embeddedFont"))
+                fnt = etree.SubElement(ef, qn("p:font"))
+                fnt.set("typeface", font_name)
+                reg = etree.SubElement(ef, qn("p:regular"))
+                reg.set(qn("r:id"), "rId99")
+                data = etree.tostring(proot, xml_declaration=True, encoding="UTF-8", standalone=True)
+            elif info.filename == "[Content_Types].xml":
+                croot = etree.fromstring(data)
+                etree.SubElement(
+                    croot,
+                    "Override",
+                    PartName="/ppt/fonts/font1.fntdata",
+                    ContentType="application/x-fontdata",
+                )
+                data = etree.tostring(croot, xml_declaration=True, encoding="UTF-8", standalone=True)
+            zout.writestr(info, data)
+        zout.writestr("ppt/fonts/font1.fntdata", b"F" * 2_500_000)
+    raw_tmp.replace(path)
+
+
+def test_template_inheritance_preserves_fonts_and_slims_fntdata(tmp_path: Path) -> None:
+    tmpl = tmp_path / "synthetic_template.pptx"
+    _make_synthetic_template(tmpl, font_name="Custom Sans Test")
+    info = inspect_template(tmpl)
+    assert info["font_regular"] == "Custom Sans Test"
+    assert info["embedded_font_bytes"] == 2_500_000
+
+    spec = _sample_spec()
+    out = tmp_path / "inherited.pptx"
+    res = build_deck(spec, out, template_path=tmpl, slim_fonts=True)
+    assert res["slimmed_font_bytes"] == 2_500_000
+    assert out.stat().st_size < 1_000_000
+
+    ver = verify_pptx(out, spec_path=SAMPLE_SPEC_PATH, max_mb=1.0, expected_font="Custom Sans Test")
+    assert ver["ok"], ver["errors"]
+    assert ver["native_tables"] >= 2
+    assert "Custom Sans Test" in ver["observed_faces"]
+
+
+@pytest.mark.skipif(not (OPTIONAL_TEMPLATE_PATH and OPTIONAL_TEMPLATE_PATH.is_file()), reason="Optional external template env var not set")
+def test_external_template_read_only_cloning(tmp_path: Path) -> None:
+    spec = _sample_spec()
+    out = tmp_path / "from_external_ref.pptx"
+    build_deck(spec, out, template_path=OPTIONAL_TEMPLATE_PATH, slim_fonts=True)
+    ver = verify_pptx(out, spec_path=SAMPLE_SPEC_PATH, max_mb=8.0, expected_font=OPTIONAL_TEMPLATE_FONT)
+    assert ver["ok"], ver["errors"]
+    assert ver["native_tables"] >= 2

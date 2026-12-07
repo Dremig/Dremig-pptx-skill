@@ -1,0 +1,20 @@
+{
+  "name": "dremig-pptx-skill",
+  "owner": {
+    "name": "Dremig"
+  },
+  "metadata": {
+    "description": "Plain-language, gate-verified native OOXML PowerPoint (.pptx) skill for technical, engineering, and academic talks."
+  },
+  "plugins": [
+    {
+      "name": "dremig-pptx",
+      "source": "./",
+      "description": "Enforces outline confirmation, jargon/AI-hype linting, layout rotation, native <a:tbl> tables, exact template font preservation, and whitespace verification.",
+      "version": "0.1.0",
+      "skills": [
+        "./SKILL.md"
+      ]
+    }
+  ]
+}
