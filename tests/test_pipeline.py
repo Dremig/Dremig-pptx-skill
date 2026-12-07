@@ -1,8 +1,6 @@
-"""Behavioral tests for dremig-pptx four-gate pipeline."""
+"""Behavioral tests for code-driven dremig-pptx pipeline."""
 from __future__ import annotations
 
-import copy
-import json
 import os
 import sys
 import zipfile
@@ -11,203 +9,153 @@ from pathlib import Path
 import pytest
 from lxml import etree
 from pptx import Presentation
+from pptx.enum.shapes import MSO_SHAPE
 from pptx.oxml.ns import qn
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+EXAMPLES_DIR = REPO_ROOT / "examples"
+for d in (SCRIPTS_DIR, EXAMPLES_DIR):
+    if str(d) not in sys.path:
+        sys.path.insert(0, str(d))
 
-from build_pptx import build_deck  # noqa: E402
+from build_sample_deck import build_sample_deck  # noqa: E402
+from deck_builder import DeckBuilder  # noqa: E402
 from extract_audience_view import extract_audience_view  # noqa: E402
 from inspect_template import inspect_template  # noqa: E402
-from lint_spec import lint_spec  # noqa: E402
-from ooxml_helpers import add_box, add_text_box, THEMES  # noqa: E402
-from render_preview import render_pptx_previews  # noqa: E402
+from ooxml_helpers import THEMES, add_box, add_text_box, parse_rich_runs  # noqa: E402
+from render_preview import _find_libreoffice_tools, render_pptx_previews  # noqa: E402
 from verify_pptx import verify_pptx  # noqa: E402
 
-SAMPLE_SPEC_PATH = REPO_ROOT / "examples" / "sample_spec.json"
 OPTIONAL_TEMPLATE_PATH = Path(os.environ["DREMIG_PPTX_TEST_TEMPLATE"]) if os.environ.get("DREMIG_PPTX_TEST_TEMPLATE") else None
 OPTIONAL_TEMPLATE_FONT = os.environ.get("DREMIG_PPTX_TEST_FONT")
 
 
-def _sample_spec() -> dict:
-    return json.loads(SAMPLE_SPEC_PATH.read_text(encoding="utf-8"))
+def test_parse_rich_runs_inline_markers_and_font_parity() -> None:
+    theme = THEMES["academic-blue"]
+    runs = parse_rich_runs("启用 **64 路分片** 使 P99.9 降至 !!14.1 ms!! 详见 `lookup()`", 12.0, theme)
+    assert [r["text"] for r in runs] == ["启用 ", "64 路分片", " 使 P99.9 降至 ", "14.1 ms", " 详见 ", "lookup()"]
+    assert runs[1]["bold"] is True and runs[1]["color"] == theme.navy
+    assert runs[3]["bold"] is True and runs[3]["color"] == theme.crimson
+    assert runs[5]["mono"] is True
+
+    # White foreground on dark surface avoids navy invisible text
+    dark_runs = parse_rich_runs("核心 **亮点** 与 !!关键指标!!", 13.0, theme, color="FFFFFF")
+    assert dark_runs[1]["color"] == "FFFFFF"
+    assert dark_runs[3]["color"] == "FEF08A"
 
 
-def test_sample_spec_passes_lint() -> None:
-    rep = lint_spec(_sample_spec())
-    assert rep["ok"], rep["errors"]
-
-
-def test_lint_validates_layout_schema_and_table_geometry() -> None:
-    # Mismatched table row length -> fail
-    bad_rows = _sample_spec()
-    bad_rows["slides"][3]["table"]["rows"][0] = ["均衡点查读", "≤ 15 ms"]
-    rep = lint_spec(bad_rows)
-    assert not rep["ok"]
-    assert any("expected 5 columns" in err for err in rep["errors"]), rep["errors"]
-
-    # Out-of-range highlight_rows -> fail
-    bad_hl = _sample_spec()
-    bad_hl["slides"][3]["table"]["highlight_rows"] = [99]
-    rep_hl = lint_spec(bad_hl)
-    assert not rep_hl["ok"]
-    assert any("highlight_rows" in err for err in rep_hl["errors"]), rep_hl["errors"]
-
-    # Unsupported tone enum -> fail
-    bad_tone = _sample_spec()
-    bad_tone["slides"][4]["steps"][0]["tone"] = "neon-pink"
-    rep_tone = lint_spec(bad_tone)
-    assert not rep_tone["ok"]
-    assert any("unsupported tone" in err for err in rep_tone["errors"]), rep_tone["errors"]
-
-    # Missing required layout field -> fail
-    bad_layout = _sample_spec()
-    bad_layout["slides"][4].pop("steps", None)
-    rep_layout = lint_spec(bad_layout)
-    assert not rep_layout["ok"]
-    assert any("pipeline_flow requires 2..5 step objects" in err for err in rep_layout["errors"]), rep_layout["errors"]
-
-
-@pytest.mark.parametrize(
-    "valid_ops_text",
-    [
-        "Stage 03 内存缓存触发 OOM 后重启恢复",
-        "排查 HTTP 404 重试与 cache_worker.py 超时",
-        "运行 pytest 复现 --fast-evict 参数边界",
-    ],
-)
-def test_lint_does_not_block_technical_terms_by_wordlist(valid_ops_text: str) -> None:
-    spec = _sample_spec()
-    spec["slides"][4]["takeaway"] = valid_ops_text
-    rep = lint_spec(spec)
-    assert rep["ok"], rep["errors"]
-
-
-def test_lint_enforces_consecutive_layout_rotation_and_slot_bounds() -> None:
-    spec = _sample_spec()
-    # Two adjacent data_table slides -> must fail
-    spec["slides"][4] = copy.deepcopy(spec["slides"][3])
-    rep = lint_spec(spec)
-    assert not rep["ok"]
-    assert any("consecutive content slides cannot share layout" in err for err in rep["errors"])
-
-    # >4 KPIs exceeds metrics_evolution renderer slot bound -> must fail
-    spec2 = _sample_spec()
-    spec2["slides"][2]["kpis"].extend([
-        {"value": "42%", "label": "额外指标A", "tone": "blue"},
-        {"value": "88%", "label": "额外指标B", "tone": "green"},
-    ])
-    rep2 = lint_spec(spec2)
-    assert not rep2["ok"]
-    assert any("1..4 KPI" in err for err in rep2["errors"])
-
-    # Two code blocks on case_walkthrough -> must fail
-    spec3 = _sample_spec()
-    spec3["slides"][5]["left"] = {"badge": "A", "code": ["first_block();"]}
-    spec3["slides"][5]["right"] = {"badge": "B", "code": ["second_block();"]}
-    rep3 = lint_spec(spec3)
-    assert not rep3["ok"]
-    assert any("at most 1 code block" in err for err in rep3["errors"])
-
-    # Mixing 'code' and 'figure' in same panel -> must fail
-    spec4 = _sample_spec()
-    spec4["slides"][5]["left"]["code"] = ["conflict();"]
-    rep4 = lint_spec(spec4)
-    assert not rep4["ok"]
-    assert any("cannot specify both 'code' and 'figure'" in err for err in rep4["errors"])
-
-
-def test_lint_validates_declarative_figure_specs() -> None:
-    bad_diff = _sample_spec()
-    bad_diff["slides"][5]["left"]["figure"]["hunks"][0]["lines"][0]["op"] = "?"
-    rep = lint_spec(bad_diff)
-    assert not rep["ok"]
-    assert any("unsupported diff op" in err for err in rep["errors"]), rep["errors"]
-
-    bad_bar = _sample_spec()
-    bad_bar["slides"][7]["columns"][0]["figure"]["items"] = [{"label": "OnlyOne", "value": 10, "display": "10 ms"}]
-    rep_bar = lint_spec(bad_bar)
-    assert not rep_bar["ok"]
-    assert any("2..5 items" in err for err in rep_bar["errors"]), rep_bar["errors"]
-
-
-def test_render_preview_detects_real_geometric_box_overflow(tmp_path: Path) -> None:
-    # Arbitrary word count passes structural lint, then actual 2D rendering catches text box overflow.
-    spec = _sample_spec()
-    spec["slides"][4]["cards"][0]["body"] = "这是一段故意拉长直到实际渲染高度超出卡片物理边界的多行详细描述。" * 10
-    lint_rep = lint_spec(spec)
-    assert lint_rep["ok"], lint_rep["errors"]
-
-    out_pptx = tmp_path / "overflow.pptx"
-    build_deck(spec, out_pptx, theme_name="academic-blue")
-    prev = render_pptx_previews(out_pptx, tmp_path / "preview_overflow")
-    assert not prev["ok"]
-    assert prev["overflow_count"] > 0
-    assert prev["slides"][4]["overflows"]
-
-
-def test_standalone_build_verify_and_whitespace(tmp_path: Path) -> None:
-    spec = _sample_spec()
-    out_pptx = tmp_path / "standalone.pptx"
+def test_sample_deck_builds_verifies_and_renders_cleanly(tmp_path: Path) -> None:
+    out_pptx = tmp_path / "sample.pptx"
     out_notes = tmp_path / "notes.md"
-    build_deck(spec, out_pptx, theme_name="academic-blue", notes_out=out_notes)
+    res = build_sample_deck(out_pptx, theme="academic-blue", notes_out=out_notes)
+    assert res["slides"] == 10
 
-    ver = verify_pptx(out_pptx, spec_path=SAMPLE_SPEC_PATH, max_mb=2.0)
+    ver = verify_pptx(out_pptx, expect_slides=10, min_tables=2, min_pictures=5, max_mb=2.0)
     assert ver["ok"], ver["errors"]
-    assert ver["slides"] == len(spec["slides"])
-    assert ver["notes"] == len(spec["slides"])
-    assert ver["native_tables"] >= 2
-    assert ver["embedded_pictures"] >= 5
+    assert ver["notes"] == 10
     assert "Microsoft YaHei" in ver["observed_faces"]
 
-    prev = render_pptx_previews(out_pptx, tmp_path / "preview")
-    assert prev["ok"], prev["slides"]
-    assert prev["overflow_count"] == 0
-    assert Path(prev["contact_sheet"]).is_file()
-    assert all("whitespace_ratio" in row for row in prev["slides"])
+    prev_pillow = render_pptx_previews(out_pptx, tmp_path / "prev_pillow", engine="pillow")
+    assert prev_pillow["ok"], prev_pillow["slides"]
+    assert prev_pillow["overflow_count"] == 0
+    assert prev_pillow["overlap_count"] == 0
+    assert prev_pillow["underfilled_count"] == 0
+    assert Path(prev_pillow["contact_sheet"]).is_file()
+
     notes_md = out_notes.read_text(encoding="utf-8")
     assert "术语口径对照" in notes_md
     assert "备用：可能被问到的问题" in notes_md
     assert "数字出处" in notes_md
 
+    soffice, pdftoppm = _find_libreoffice_tools()
+    if soffice and pdftoppm:
+        prev_lo = render_pptx_previews(out_pptx, tmp_path / "prev_lo", engine="auto")
+        assert prev_lo["engine"] == "libreoffice"
+        assert prev_lo["ok"], prev_lo["slides"]
+        from PIL import Image
+        with Image.open(prev_lo["slides"][2]["png"]) as s3_img:
+            rgb = s3_img.convert("RGB")
+            raw_hdr = rgb.crop((40, 10, int(rgb.width * 0.7), int(rgb.height * 0.12))).tobytes()
+            dark_hdr_px = sum(1 for i in range(0, len(raw_hdr), 3) if raw_hdr[i] < 180 or raw_hdr[i + 1] < 180)
+            assert dark_hdr_px > 400, f"expected rendered Chinese header pixels, got {dark_hdr_px}"
+
+
+def test_render_preview_detects_overflow_overlap_and_underfilled_boxes(tmp_path: Path) -> None:
+    # 1. Vertical box overflow
+    b_ov = DeckBuilder("Overflow Test")
+    b_ov.add_cover()
+    s1 = b_ov.add_content_slide("溢出检查")
+    s1.rich_box(64, 140, 260, 80, "这是一段故意拉长到超出高度边界的多行正文。" * 10, size_pt=13.0)
+    b_ov.add_closing()
+    p_ov = tmp_path / "ov.pptx"
+    b_ov.save(p_ov)
+    rep_ov = render_pptx_previews(p_ov, tmp_path / "rep_ov", engine="pillow")
+    assert not rep_ov["ok"]
+    assert rep_ov["overflow_count"] > 0
+
+    # 2. Underfilled hollow card
+    b_uf = DeckBuilder("Underfill Test")
+    b_uf.add_cover()
+    s2 = b_uf.add_content_slide("空框检查")
+    s2.rich_box(64, 150, 320, 380, "仅仅两行文字却占了四百像素高的大空框。", size_pt=12.0, fill="F8FAFC", line="CBD5E1")
+    b_uf.add_closing()
+    p_uf = tmp_path / "uf.pptx"
+    b_uf.save(p_uf)
+    rep_uf = render_pptx_previews(p_uf, tmp_path / "rep_uf", engine="pillow")
+    assert not rep_uf["ok"]
+    assert rep_uf["underfilled_count"] > 0
+
+    # 3. Overlapping sibling boxes
+    b_ol = DeckBuilder("Overlap Test")
+    b_ol.add_cover()
+    s3 = b_ol.add_content_slide("重叠检查")
+    s3.rich_box(120, 180, 240, 120, "左卡片正文第一行\n左卡片正文第二行\n左卡片正文第三行", fill="FFFFFF", line="2E5BB8")
+    s3.rich_box(220, 210, 240, 120, "右卡片正文第一行\n右卡片正文第二行\n右卡片正文第三行", fill="FFFFFF", line="B45309")
+    b_ol.add_closing()
+    p_ol = tmp_path / "ol.pptx"
+    b_ol.save(p_ol)
+    rep_ol = render_pptx_previews(p_ol, tmp_path / "rep_ol", engine="pillow")
+    assert not rep_ol["ok"]
+    assert rep_ol["overlap_count"] > 0
+
 
 def _make_synthetic_template(path: Path, *, font_name: str = "Custom Sans Test") -> None:
-    """Create a 4-slide template (cover, toc, content chrome, closing) plus an oversized font blob."""
+    """Create a 4-slide template (cover, toc, content chrome with top-right logo & ghost empty boxes, closing) + bloated font."""
     prs = Presentation()
     prs.slide_width = 1280 * 9525
     prs.slide_height = 720 * 9525
     theme = THEMES["academic-blue"]
     blank = prs.slide_layouts[6]
 
-    # Slide 0: Cover
     s0 = prs.slides.add_slide(blank)
-    add_box(s0, 0, 0, 1280, 720, fill="1E3A8A", line=None, radius=None)
-    add_text_box(s0, 80, 200, 1000, 80, [{"text": "Template Title", "size": 32, "bold": True, "color": "FFFFFF"}], theme)
-    add_text_box(s0, 80, 300, 900, 50, [{"text": "Template Subtitle", "size": 18, "color": "DBEAFE"}], theme)
-    add_text_box(s0, 80, 440, 700, 40, [{"text": "Author | 2026", "size": 14, "color": "CBD5E1"}], theme)
+    add_box(s0, 0, 0, 1280, 720, fill="0339A6", line=None, radius=None)
+    add_text_box(s0, 80, 200, 1000, 80, "Template Title", theme, size_pt=32, bold=True, color="FFFFFF")
+    add_text_box(s0, 80, 300, 900, 50, "Template Subtitle", theme, size_pt=18, color="DBEAFE")
+    add_text_box(s0, 80, 440, 700, 40, "Author | 2026", theme, size_pt=14, color="CBD5E1")
 
-    # Slide 1: TOC
     s1 = prs.slides.add_slide(blank)
     for i in range(6):
-        add_text_box(s1, 500, 90 + i * 80, 60, 60, [{"text": f"0{i+1}", "size": 24, "bold": True, "color": "2563EB"}], theme)
-        add_text_box(s1, 580, 90 + i * 80, 500, 60, [{"text": f"Section {i+1}", "size": 18, "color": "1E293B"}], theme)
+        add_text_box(s1, 500, 90 + i * 80, 60, 60, f"0{i + 1}", theme, size_pt=24, bold=True, color="0339A6")
+        add_text_box(s1, 580, 90 + i * 80, 500, 60, f"Section {i + 1}", theme, size_pt=18, color="1E293B")
 
-    # Slide 2: Content chrome
     s2 = prs.slides.add_slide(blank)
     add_box(s2, 0, 0, 1280, 92, fill="F3F5F8", line=None, radius=None)
-    add_box(s2, 34, 24, 8, 44, fill="327BFA", line=None, radius=None)
-    add_text_box(s2, 54, 18, 1000, 56, [{"text": "Content Chrome Title", "size": 24, "bold": True, "color": "327BFA"}], theme)
-    add_text_box(s2, 950, 684, 300, 30, [{"text": "Short 03", "size": 10, "color": "64748B"}], theme)
-    add_text_box(s2, 64, 150, 800, 300, [{"text": "Old content placeholder to drop", "size": 16, "color": "1E293B"}], theme)
+    add_box(s2, 34, 24, 8, 44, fill="0339A6", line=None, radius=None)
+    # Intentionally wide header shape overlapping top-right logo region, to test clamping
+    add_text_box(s2, 54, 18, 1140, 56, "Template Header Title", theme, size_pt=24, bold=True, color="0339A6")
+    # Logo picture in top-right (use minimal 1x1 PNG in memory via shape substitute? No, small PNG!)
+    logo_buf = _tiny_png_bytes()
+    s2.shapes.add_picture(logo_buf, 1060 * 9525, 16 * 9525, 160 * 9525, 52 * 9525)
+    # Empty ghost textbox in footer to test chrome filtering
+    add_text_box(s2, 8, 686, 200, 28, "", theme, size_pt=10)
+    add_text_box(s2, 950, 684, 300, 30, "Short 03", theme, size_pt=10, color="64748B")
+    add_text_box(s2, 64, 150, 800, 300, "Old body placeholder", theme, size_pt=16)
 
-    # Slide 3: Closing
     s3 = prs.slides.add_slide(blank)
-    add_box(s3, 0, 0, 1280, 720, fill="1E3A8A", line=None, radius=None)
-    add_text_box(s3, 120, 260, 400, 80, [{"text": "THANKS", "size": 40, "bold": True, "color": "FFFFFF"}], theme)
+    add_box(s3, 0, 0, 1280, 720, fill="0339A6", line=None, radius=None)
+    add_text_box(s3, 120, 260, 400, 80, "THANKS", theme, size_pt=40, bold=True, color="FFFFFF")
 
-    # Override all typeface slots in template to custom font_name
     for sl in prs.slides:
         for shp in sl.shapes:
             if not shp.has_text_frame:
@@ -223,7 +171,6 @@ def _make_synthetic_template(path: Path, *, font_name: str = "Custom Sans Test")
 
     prs.save(str(path))
 
-    # Inject a 2.5 MB dummy embedded font part to verify font slimmer removes >1MB .fntdata cleanly
     raw_tmp = path.with_suffix(".raw.pptx")
     with zipfile.ZipFile(path, "r") as zin, zipfile.ZipFile(raw_tmp, "w", compression=zipfile.ZIP_STORED) as zout:
         for info in zin.infolist():
@@ -249,64 +196,70 @@ def _make_synthetic_template(path: Path, *, font_name: str = "Custom Sans Test")
                 data = etree.tostring(proot, xml_declaration=True, encoding="UTF-8", standalone=True)
             elif info.filename == "[Content_Types].xml":
                 croot = etree.fromstring(data)
-                etree.SubElement(
-                    croot,
-                    "Override",
-                    PartName="/ppt/fonts/font1.fntdata",
-                    ContentType="application/x-fontdata",
-                )
+                etree.SubElement(croot, "Override", PartName="/ppt/fonts/font1.fntdata", ContentType="application/x-fontdata")
                 data = etree.tostring(croot, xml_declaration=True, encoding="UTF-8", standalone=True)
             zout.writestr(info, data)
         zout.writestr("ppt/fonts/font1.fntdata", b"F" * 2_500_000)
     raw_tmp.replace(path)
 
 
-def test_template_inheritance_preserves_fonts_and_slims_fntdata(tmp_path: Path) -> None:
+def _tiny_png_bytes():
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGBA", (32, 16), (3, 57, 166, 255)).save(buf, format="PNG")
+    buf.seek(0)
+    return buf
+
+
+def test_template_inheritance_clamps_title_preserves_fonts_and_slims_fntdata(tmp_path: Path) -> None:
     tmpl = tmp_path / "synthetic_template.pptx"
     _make_synthetic_template(tmpl, font_name="Custom Sans Test")
     info = inspect_template(tmpl)
     assert info["font_regular"] == "Custom Sans Test"
     assert info["embedded_font_bytes"] == 2_500_000
 
-    spec = _sample_spec()
     out = tmp_path / "inherited.pptx"
-    res = build_deck(spec, out, template_path=tmpl, slim_fonts=True)
+    res = build_sample_deck(out, template_path=tmpl)
     assert res["slimmed_font_bytes"] == 2_500_000
     assert out.stat().st_size < 1_000_000
 
-    ver = verify_pptx(out, spec_path=SAMPLE_SPEC_PATH, max_mb=1.0, expected_font="Custom Sans Test")
+    ver = verify_pptx(out, expect_slides=10, min_tables=2, min_pictures=5, max_mb=1.5, expected_font="Custom Sans Test")
     assert ver["ok"], ver["errors"]
-    assert ver["native_tables"] >= 2
-    assert "Custom Sans Test" in ver["observed_faces"]
 
-    tmpl_prev = render_pptx_previews(out, tmp_path / "tmpl_prev")
-    assert tmpl_prev["ok"], tmpl_prev["slides"]
-    assert tmpl_prev["slides"][-1]["structural"] is True
+    # Confirm cloned content slide title box width is clamped strictly before logo_left_px (1060)
+    built = Presentation(str(out))
+    title_shapes = [s for s in built.slides[2].shapes if s.has_text_frame and "全局分片" in s.text_frame.text]
+    assert title_shapes
+    assert (title_shapes[0].left + title_shapes[0].width) / 9525.0 <= 1060.0
+
+    prev = render_pptx_previews(out, tmp_path / "tmpl_prev", engine="pillow")
+    assert prev["ok"], prev["slides"]
 
 
 def test_extract_audience_view_strips_notes_and_links_prev_pptx(tmp_path: Path) -> None:
-    spec = _sample_spec()
-    sentinel = "UNIQUE_SPEAKER_ONLY_SECRET_TOKEN"
-    spec["slides"][2]["notes"] = f"{spec['slides'][2]['notes']} {sentinel}"
     cur_pptx = tmp_path / "cur.pptx"
-    prev_pptx = tmp_path / "prev.pptx"
-    build_deck(spec, cur_pptx, theme_name="academic-blue", base_dir=SAMPLE_SPEC_PATH.parent)
+    build_sample_deck(cur_pptx)
 
-    prev_spec = _sample_spec()
-    prev_spec["slides"][-2]["title"] = "上期约定：混写压缩限速待验证"
-    build_deck(prev_spec, prev_pptx, theme_name="academic-blue", base_dir=SAMPLE_SPEC_PATH.parent)
+    # Create prev deck with identifiable closing-adjacent plan slide
+    b_prev = DeckBuilder("Prev Talk")
+    b_prev.add_cover()
+    s = b_prev.add_content_slide("上期约定：混写压缩限速待验证", notes="PRIVATE_PREV_NOTE_SHOULD_NOT_LEAK")
+    s.rich_box(64, 140, 1152, 80, "下阶段完成压测闭环")
+    b_prev.add_closing()
+    prev_pptx = tmp_path / "prev.pptx"
+    b_prev.save(prev_pptx)
 
     view = extract_audience_view(cur_pptx, prev_pptx)
-    assert sentinel not in view
+    assert "PRIVATE_PREV_NOTE_SHOULD_NOT_LEAK" not in view
+    assert "各位同事好" not in view
     assert "EMBEDDED_FIGURE" in view
     assert "上期约定：混写压缩限速待验证" in view
 
 
 @pytest.mark.skipif(not (OPTIONAL_TEMPLATE_PATH and OPTIONAL_TEMPLATE_PATH.is_file()), reason="Optional external template env var not set")
 def test_external_template_read_only_cloning(tmp_path: Path) -> None:
-    spec = _sample_spec()
     out = tmp_path / "from_external_ref.pptx"
-    build_deck(spec, out, template_path=OPTIONAL_TEMPLATE_PATH, slim_fonts=True)
-    ver = verify_pptx(out, spec_path=SAMPLE_SPEC_PATH, max_mb=8.0, expected_font=OPTIONAL_TEMPLATE_FONT)
+    build_sample_deck(out, template_path=OPTIONAL_TEMPLATE_PATH)
+    ver = verify_pptx(out, expect_slides=10, min_tables=2, min_pictures=5, max_mb=8.0, expected_font=OPTIONAL_TEMPLATE_FONT)
     assert ver["ok"], ver["errors"]
-    assert ver["native_tables"] >= 2

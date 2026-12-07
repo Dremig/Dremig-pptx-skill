@@ -4,14 +4,14 @@
     "name": "Dremig"
   },
   "metadata": {
-    "description": "Plain-language, gate-verified native OOXML PowerPoint (.pptx) skill for technical, engineering, and academic talks."
+    "description": "Multi-subagent OOXML PowerPoint (.pptx) skill separating content planning, visual layout, copywriting, DeckBuilder assembly with LibreOffice rendering, and blind audience review."
   },
   "plugins": [
     {
       "name": "dremig-pptx",
       "source": "./",
-      "description": "Enforces Gate-1 outline confirmation, visual-first 2x code-diff/bar figures, deterministic schema and 2D rendered box-overflow verification, native <a:tbl> OOXML tables, and Gate-5 blind audience review.",
-      "version": "0.1.0",
+      "description": "Enforces separation of concerns across content planning, style architecture, copywriting, DeckBuilder code assembly, LibreOffice CJK rendering & geometry checks, and blind audience review.",
+      "version": "0.2.0",
       "skills": [
         "./SKILL.md"
       ]

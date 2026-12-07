@@ -321,8 +321,18 @@ def _render_image_figure(
         oy = pad + (avail_h - fitted.height) // 2
         img.paste(fitted, (ox, oy), fitted)
 
+    draw = ImageDraw.Draw(img)
+    for box in fig.get("highlight_boxes") or ():
+        if len(box) != 4:
+            continue
+        x0f, y0f, x1f, y1f = (max(0.0, min(1.0, float(v))) for v in box)
+        bx0 = ox + x0f * fitted.width
+        by0 = oy + y0f * fitted.height
+        bx1 = ox + x1f * fitted.width
+        by1 = oy + y1f * fitted.height
+        draw.rectangle((bx0, by0, bx1, by1), outline=hex_to_rgb(theme.crimson), width=2 * SCALE)
+
     if cap:
-        draw = ImageDraw.Draw(img)
         c_font, _ = _fit_font(draw, fonts, cap, w - 2 * pad, 11.0 * (96.0 / 72.0) * SCALE, 8.5 * SCALE)
         cw = draw.textlength(cap, font=c_font)
         draw.text(((w - cw) / 2.0, h - cap_h - 2 * SCALE + _baseline_offset(draw, c_font, cap_h)), cap, fill=hex_to_rgb(theme.muted), font=c_font)

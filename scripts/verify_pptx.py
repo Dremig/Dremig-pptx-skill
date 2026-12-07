@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package, OOXML relationship, native table, unified typography, and size verifier for .pptx."""
+"""Package, OOXML relationship, native table, picture, unified typography, and size verifier for .pptx."""
 from __future__ import annotations
 
 import argparse
@@ -20,7 +20,6 @@ NS = {
 
 
 def _resolve_rel_target(rels_path: str, target: str) -> str:
-    # e.g. ppt/slides/_rels/slide1.xml.rels -> base = ppt/slides/
     parts = rels_path.split("/")
     base_parts = parts[:-2] if len(parts) >= 2 and parts[-2] == "_rels" else parts[:-1]
     base = "/".join(base_parts)
@@ -31,7 +30,9 @@ def _resolve_rel_target(rels_path: str, target: str) -> str:
 def verify_pptx(
     pptx_path: Path,
     *,
-    spec_path: Path | None = None,
+    expect_slides: int | None = None,
+    min_tables: int = 0,
+    min_pictures: int = 0,
     max_mb: float = 12.0,
     expected_font: str | None = None,
 ) -> dict:
@@ -119,7 +120,7 @@ def verify_pptx(
                 if sp_el.find("p:nvSpPr/p:nvPr/p:ph", NS) is not None:
                     ph_text = "".join((t.text or "") for t in sp_el.findall(".//a:t", NS)).strip()
                     if not ph_text:
-                        errors.append(f"{sp}: empty placeholder <p:ph> would render 'Click to add...' prompt in PowerPoint")
+                        errors.append(f"{sp}: empty placeholder <p:ph> would render prompt text in PowerPoint")
             for r in sroot.findall(".//a:r", NS):
                 t_el = r.find("a:t", NS)
                 if t_el is None or not (t_el.text or "").strip():
@@ -138,40 +139,25 @@ def verify_pptx(
 
         if mismatched_fonts:
             errors.append(f"found {len(mismatched_fonts)} latin/ea font mismatches (first: {mismatched_fonts[0]})")
-
         if expected_font and not any(expected_font in f for f in observed_faces):
             errors.append(f"expected font {expected_font!r} not observed in slide runs: {sorted(observed_faces)}")
-
-        if spec_path is not None and spec_path.is_file():
-            spec = json.loads(spec_path.read_text(encoding="utf-8"))
-            slides = spec.get("slides") or ()
-            if len(slide_parts) != len(slides):
-                errors.append(f"slide count {len(slide_parts)} != spec slides {len(slides)}")
-            expected_tables = sum(
-                1 for s in slides
-                if (isinstance(s.get("table"), dict) and s["table"].get("rows"))
-            )
-            if table_count < expected_tables:
-                errors.append(f"native <a:tbl> count {table_count} < expected spec tables {expected_tables}")
-            expected_figures = sum(
-                (1 if isinstance((s.get("left") or {}).get("figure"), dict) else 0)
-                + (1 if isinstance((s.get("right") or {}).get("figure"), dict) else 0)
-                + sum(1 for c in (s.get("columns") or ()) if isinstance(c, dict) and isinstance(c.get("figure"), dict))
-                for s in slides
-            )
-            if pic_count < expected_figures:
-                errors.append(f"embedded <p:pic> count {pic_count} < expected spec figures {expected_figures}")
+        if expect_slides is not None and len(slide_parts) != expect_slides:
+            errors.append(f"slide count {len(slide_parts)} != expected {expect_slides}")
+        if table_count < min_tables:
+            errors.append(f"native <a:tbl> count {table_count} < min_tables {min_tables}")
+        if pic_count < min_pictures:
+            errors.append(f"embedded <p:pic> count {pic_count} < min_pictures {min_pictures}")
 
     return {
         "ok": len(errors) == 0,
         "file": str(pptx_path),
         "bytes": size_bytes,
         "size_mb": round(size_mb, 3),
-        "slides": len(slide_parts) if pptx_path.is_file() else 0,
-        "notes": len(notes_parts) if pptx_path.is_file() else 0,
-        "native_tables": table_count if pptx_path.is_file() else 0,
-        "embedded_pictures": pic_count if pptx_path.is_file() else 0,
-        "observed_faces": sorted(observed_faces) if pptx_path.is_file() else [],
+        "slides": len(slide_parts),
+        "notes": len(notes_parts),
+        "native_tables": table_count,
+        "embedded_pictures": pic_count,
+        "observed_faces": sorted(observed_faces),
         "errors": errors,
         "warnings": warnings,
     }
@@ -180,12 +166,21 @@ def verify_pptx(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify OOXML integrity, native tables, and font parity of .pptx.")
     parser.add_argument("pptx", type=Path, help="Path to output .pptx")
-    parser.add_argument("--spec", type=Path, default=None, help="Optional deck_spec.json to cross-check counts")
+    parser.add_argument("--expect-slides", type=int, default=None, help="Require exact slide count")
+    parser.add_argument("--min-tables", type=int, default=0, help="Require at least N native <a:tbl> tables")
+    parser.add_argument("--min-pictures", type=int, default=0, help="Require at least N embedded <p:pic> figures")
     parser.add_argument("--max-mb", type=float, default=12.0, help="Maximum allowed PPTX size in MB")
     parser.add_argument("--expected-font", default=None, help="Require this typeface substring to appear")
     args = parser.parse_args(argv)
 
-    rep = verify_pptx(args.pptx, spec_path=args.spec, max_mb=args.max_mb, expected_font=args.expected_font)
+    rep = verify_pptx(
+        args.pptx,
+        expect_slides=args.expect_slides,
+        min_tables=args.min_tables,
+        min_pictures=args.min_pictures,
+        max_mb=args.max_mb,
+        expected_font=args.expected_font,
+    )
     print(json.dumps(rep, ensure_ascii=False, indent=2))
     return 0 if rep["ok"] else 1
 
