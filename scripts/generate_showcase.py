@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-import re
 import sys
+import tempfile
 from pathlib import Path
 from PIL import Image, ImageDraw
 
@@ -78,58 +78,58 @@ def main() -> int:
     lint_rep = lint_spec(spec)
     assert lint_rep["ok"], lint_rep["errors"]
 
-    build_dir = SKILL_ROOT / "_build"
-    out_pptx = build_dir / "sample_showcase.pptx"
-    out_notes = build_dir / "sample_notes.md"
-    build_deck(spec, out_pptx, theme_name="academic-blue", notes_out=out_notes)
+    with tempfile.TemporaryDirectory() as tmp:
+        build_dir = Path(tmp)
+        out_pptx = build_dir / "sample_showcase.pptx"
+        out_notes = build_dir / "sample_notes.md"
+        build_deck(spec, out_pptx, theme_name="academic-blue", notes_out=out_notes, base_dir=spec_path.parent)
 
-    ver = verify_pptx(out_pptx, spec_path=spec_path)
-    assert ver["ok"], ver["errors"]
+        ver = verify_pptx(out_pptx, spec_path=spec_path)
+        assert ver["ok"], ver["errors"]
 
-    showcase_dir = SKILL_ROOT / "examples" / "showcase"
-    prev_dir = build_dir / "preview"
-    vis = render_pptx_previews(out_pptx, prev_dir)
-    assert vis["ok"], vis["slides"]
+        showcase_dir = SKILL_ROOT / "examples" / "showcase"
+        prev_dir = build_dir / "preview"
+        vis = render_pptx_previews(out_pptx, prev_dir)
+        assert vis["ok"], vis["slides"]
 
-    showcase_dir.mkdir(parents=True, exist_ok=True)
-    # Copy generated contact_sheet.png into examples/showcase/
-    cs_src = prev_dir / "contact_sheet.png"
-    cs_dst = showcase_dir / "contact_sheet.png"
-    cs_dst.write_bytes(cs_src.read_bytes())
+        showcase_dir.mkdir(parents=True, exist_ok=True)
+        cs_src = prev_dir / "contact_sheet.png"
+        cs_dst = showcase_dir / "contact_sheet.png"
+        cs_dst.write_bytes(cs_src.read_bytes())
 
-    # Compose Before vs After comparison image using actual rendered slide_04.png (data_table)
-    fonts = _FontCache()
-    bad_img, bad_chars = _draw_bad_ai_slide(fonts)
-    good_img = Image.open(prev_dir / "slide_04.png").convert("RGB")
-    good_ws = next(row["whitespace_ratio"] for row in vis["slides"] if row["slide"] == 4)
-    good_strings = _collect_strings(spec["slides"][3], skip_keys={"layout", "notes", "tone", "code", "mode", "highlight_rows", "col_weights", "dashed"})
-    good_chars = sum(_visible_len(s) for _, s in good_strings)
+        fonts = _FontCache()
+        bad_img, bad_chars = _draw_bad_ai_slide(fonts)
+        good_img = Image.open(prev_dir / "slide_04.png").convert("RGB")
+        good_ws = next(row["whitespace_ratio"] for row in vis["slides"] if row["slide"] == 4)
+        good_strings = _collect_strings(
+            spec["slides"][3],
+            skip_keys={"layout", "notes", "tone", "tag_tone", "code", "figure", "mode", "highlight_rows", "col_weights", "dashed", "flow_arrow"},
+        )
+        good_chars = sum(_visible_len(s) for _, s in good_strings)
 
-    tw, th = 720, 405
-    margin = 28
-    top_band = 74
-    comp_w = tw * 2 + margin * 3
-    comp_h = top_band + th + margin
-    comp = Image.new("RGB", (comp_w, comp_h), (248, 250, 252))
-    cdraw = ImageDraw.Draw(comp)
+        tw, th = 720, 405
+        margin = 28
+        top_band = 74
+        comp_w = tw * 2 + margin * 3
+        comp_h = top_band + th + margin
+        comp = Image.new("RGB", (comp_w, comp_h), (248, 250, 252))
+        cdraw = ImageDraw.Draw(comp)
 
-    # Left panel header (Before)
-    cdraw.rounded_rectangle((margin, 18, margin + tw, 60), radius=8, fill=(254, 242, 242), outline=(252, 165, 165), width=2)
-    cdraw.text((margin + 14, 27), f"BEFORE: Unchecked AI Slide ({bad_chars} chars · nested bento boxes · raw ops dump)", fill=(185, 28, 28), font=fonts.get(16))
-    comp.paste(bad_img.resize((tw, th), Image.Resampling.LANCZOS), (margin, top_band))
-    cdraw.rectangle((margin, top_band, margin + tw - 1, top_band + th - 1), outline=(203, 213, 225), width=2)
+        cdraw.rounded_rectangle((margin, 18, margin + tw, 60), radius=8, fill=(254, 242, 242), outline=(252, 165, 165), width=2)
+        cdraw.text((margin + 14, 27), f"BEFORE: Unchecked AI Slide ({bad_chars} chars · nested bento boxes · raw ops dump)", fill=(185, 28, 28), font=fonts.get(16))
+        comp.paste(bad_img.resize((tw, th), Image.Resampling.LANCZOS), (margin, top_band))
+        cdraw.rectangle((margin, top_band, margin + tw - 1, top_band + th - 1), outline=(203, 213, 225), width=2)
 
-    # Right panel header (After)
-    rx = margin * 2 + tw
-    cdraw.rounded_rectangle((rx, 18, rx + tw, 60), radius=8, fill=(240, 253, 244), outline=(134, 239, 172), width=2)
-    cdraw.text((rx + 14, 27), f"AFTER: dremig-pptx Verified ({good_chars} chars · native <a:tbl> · {good_ws*100:.0f}% whitespace)", fill=(21, 128, 61), font=fonts.get(16))
-    comp.paste(good_img.resize((tw, th), Image.Resampling.LANCZOS), (rx, top_band))
-    cdraw.rectangle((rx, top_band, rx + tw - 1, top_band + th - 1), outline=(203, 213, 225), width=2)
+        rx = margin * 2 + tw
+        cdraw.rounded_rectangle((rx, 18, rx + tw, 60), radius=8, fill=(240, 253, 244), outline=(134, 239, 172), width=2)
+        cdraw.text((rx + 14, 27), f"AFTER: dremig-pptx Verified ({good_chars} chars · native <a:tbl> · {good_ws*100:.0f}% whitespace)", fill=(21, 128, 61), font=fonts.get(16))
+        comp.paste(good_img.resize((tw, th), Image.Resampling.LANCZOS), (rx, top_band))
+        cdraw.rectangle((rx, top_band, rx + tw - 1, top_band + th - 1), outline=(203, 213, 225), width=2)
 
-    ba_dst = showcase_dir / "before_after.png"
-    comp.save(ba_dst)
-    print(json.dumps({"contact_sheet": str(cs_dst), "before_after": str(ba_dst), "verify": ver}, ensure_ascii=False, indent=2))
-    return 0
+        ba_dst = showcase_dir / "before_after.png"
+        comp.save(ba_dst)
+        print(json.dumps({"contact_sheet": str(cs_dst), "before_after": str(ba_dst), "verify": ver}, ensure_ascii=False, indent=2))
+        return 0
 
 
 if __name__ == "__main__":

@@ -281,6 +281,13 @@ def build_speaker_notes_md(spec: dict, out_pptx_name: str) -> str:
     return "\n".join(lines)
 
 
+def _render_content_slide(layout: str, slide, s_spec: dict, theme: ThemePalette, base_dir: Path | None) -> None:
+    if layout in {"case_walkthrough", "column_attribution"}:
+        CONTENT_RENDERERS[layout](slide, s_spec, theme, base_dir=base_dir)
+    else:
+        CONTENT_RENDERERS[layout](slide, s_spec, theme)
+
+
 def build_deck(
     spec: dict,
     out_pptx: Path,
@@ -289,6 +296,7 @@ def build_deck(
     theme_name: str = "academic-blue",
     slim_fonts: bool = True,
     notes_out: Path | None = None,
+    base_dir: Path | None = None,
 ) -> dict:
     """Render `spec` into native `.pptx` and optional speaker notes `.md`."""
     meta = spec["meta"]
@@ -349,7 +357,7 @@ def build_deck(
                     page_num=page_num,
                     info=info,
                 )
-                CONTENT_RENDERERS[layout](slide, s_spec, theme)
+                _render_content_slide(layout, slide, s_spec, theme, base_dir)
                 sldId = prs.slides._sldIdLst[-1]
             else:
                 blank_layout = prs.slides[info["content_index"]].slide_layout
@@ -398,7 +406,7 @@ def build_deck(
                     page_num=page_num,
                     theme=theme,
                 )
-                CONTENT_RENDERERS[layout](slide, s_spec, theme)
+                _render_content_slide(layout, slide, s_spec, theme, base_dir)
             slide.notes_slide.notes_text_frame.text = str(s_spec.get("notes") or "")
 
     out_pptx.parent.mkdir(parents=True, exist_ok=True)
@@ -447,6 +455,7 @@ def main(argv: list[str] | None = None) -> int:
         theme_name=args.theme,
         slim_fonts=not args.no_slim_fonts,
         notes_out=args.notes_out,
+        base_dir=args.spec.resolve().parent,
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0

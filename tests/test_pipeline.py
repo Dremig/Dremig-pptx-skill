@@ -19,6 +19,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from build_pptx import build_deck  # noqa: E402
+from extract_audience_view import extract_audience_view  # noqa: E402
 from inspect_template import inspect_template  # noqa: E402
 from lint_spec import lint_spec  # noqa: E402
 from ooxml_helpers import add_box, add_text_box, THEMES  # noqa: E402
@@ -104,10 +105,32 @@ def test_lint_enforces_consecutive_layout_rotation_and_slot_bounds() -> None:
 
     # Two code blocks on case_walkthrough -> must fail
     spec3 = _sample_spec()
-    spec3["slides"][5]["right"]["code"] = ["second_block();"]
+    spec3["slides"][5]["left"] = {"badge": "A", "code": ["first_block();"]}
+    spec3["slides"][5]["right"] = {"badge": "B", "code": ["second_block();"]}
     rep3 = lint_spec(spec3)
     assert not rep3["ok"]
     assert any("at most 1 code block" in err for err in rep3["errors"])
+
+    # Mixing 'code' and 'figure' in same panel -> must fail
+    spec4 = _sample_spec()
+    spec4["slides"][5]["left"]["code"] = ["conflict();"]
+    rep4 = lint_spec(spec4)
+    assert not rep4["ok"]
+    assert any("cannot specify both 'code' and 'figure'" in err for err in rep4["errors"])
+
+
+def test_lint_validates_declarative_figure_specs() -> None:
+    bad_diff = _sample_spec()
+    bad_diff["slides"][5]["left"]["figure"]["hunks"][0]["lines"][0]["op"] = "?"
+    rep = lint_spec(bad_diff)
+    assert not rep["ok"]
+    assert any("unsupported diff op" in err for err in rep["errors"]), rep["errors"]
+
+    bad_bar = _sample_spec()
+    bad_bar["slides"][7]["columns"][0]["figure"]["items"] = [{"label": "OnlyOne", "value": 10, "display": "10 ms"}]
+    rep_bar = lint_spec(bad_bar)
+    assert not rep_bar["ok"]
+    assert any("2..5 items" in err for err in rep_bar["errors"]), rep_bar["errors"]
 
 
 def test_render_preview_detects_real_geometric_box_overflow(tmp_path: Path) -> None:
@@ -136,6 +159,7 @@ def test_standalone_build_verify_and_whitespace(tmp_path: Path) -> None:
     assert ver["slides"] == len(spec["slides"])
     assert ver["notes"] == len(spec["slides"])
     assert ver["native_tables"] >= 2
+    assert ver["embedded_pictures"] >= 5
     assert "Microsoft YaHei" in ver["observed_faces"]
 
     prev = render_pptx_previews(out_pptx, tmp_path / "preview")
@@ -258,6 +282,24 @@ def test_template_inheritance_preserves_fonts_and_slims_fntdata(tmp_path: Path) 
     tmpl_prev = render_pptx_previews(out, tmp_path / "tmpl_prev")
     assert tmpl_prev["ok"], tmpl_prev["slides"]
     assert tmpl_prev["slides"][-1]["structural"] is True
+
+
+def test_extract_audience_view_strips_notes_and_links_prev_pptx(tmp_path: Path) -> None:
+    spec = _sample_spec()
+    sentinel = "UNIQUE_SPEAKER_ONLY_SECRET_TOKEN"
+    spec["slides"][2]["notes"] = f"{spec['slides'][2]['notes']} {sentinel}"
+    cur_pptx = tmp_path / "cur.pptx"
+    prev_pptx = tmp_path / "prev.pptx"
+    build_deck(spec, cur_pptx, theme_name="academic-blue", base_dir=SAMPLE_SPEC_PATH.parent)
+
+    prev_spec = _sample_spec()
+    prev_spec["slides"][-2]["title"] = "上期约定：混写压缩限速待验证"
+    build_deck(prev_spec, prev_pptx, theme_name="academic-blue", base_dir=SAMPLE_SPEC_PATH.parent)
+
+    view = extract_audience_view(cur_pptx, prev_pptx)
+    assert sentinel not in view
+    assert "EMBEDDED_FIGURE" in view
+    assert "上期约定：混写压缩限速待验证" in view
 
 
 @pytest.mark.skipif(not (OPTIONAL_TEMPLATE_PATH and OPTIONAL_TEMPLATE_PATH.is_file()), reason="Optional external template env var not set")

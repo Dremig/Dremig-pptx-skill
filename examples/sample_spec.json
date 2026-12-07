@@ -41,21 +41,18 @@
       "takeaway": "热点读 P99 延迟从 48ms 降至 11ms，热区命中率达 91%",
       "kpis": [
         {
-          "value": "11 ms",
+          "value": "48 → 11 ms",
           "label": "热点读 P99 延迟",
-          "detail": "较改造前 48ms 降七成七",
           "tone": "blue"
         },
         {
           "value": "91%",
           "label": "热区内存命中率",
-          "detail": "剔除低频扫盘数据污染",
           "tone": "green"
         },
         {
           "value": "3 / 4 类",
-          "label": "压测场景达标率",
-          "detail": "纯读场景达标，高并发混合写入待隔离",
+          "label": "压测场景达标",
           "tone": "navy"
         }
       ],
@@ -158,43 +155,58 @@
     },
     {
       "layout": "case_walkthrough",
-      "title": "对照排查：全局锁争用 vs 连接池误判",
+      "title": "对照排查：全局锁争用与连接池误判",
       "takeaway": "盲目扩充后端连接池反而放大阻塞队列，将单表锁拆为分片原子指针才根治抖动",
       "left": {
         "badge": "改造：分片无锁快照",
         "tone": "blue",
         "bullets": [
           "移除包住全表的全局读写互斥锁",
-          "按哈希低位拆为独立原子快照桶"
+          "按哈希低位拆为 64 个独立原子快照桶"
         ],
-        "code": [
-          "// shard_table.go: lock-free bucket snapshot lookup",
-          "- globalMu.RLock()",
-          "- defer globalMu.RUnlock()",
-          "- return table.entries[key]",
-          "+ shard := &table.shards[hash64(key) & 63]",
-          "+ snap := shard.snapshot.Load()",
-          "+ return snap.Lookup(key)"
-        ]
+        "figure": {
+          "kind": "code_diff",
+          "file": "storage/shard_table.go",
+          "tag": "P99 降至 11ms",
+          "tag_tone": "green",
+          "hunks": [
+            {
+              "header": "func (t *Table) Lookup(key uint64) (Val, bool)",
+              "lines": [
+                {"no": 142, "op": "-", "code": "t.globalMu.RLock()"},
+                {"no": 143, "op": "-", "code": "defer t.globalMu.RUnlock()"},
+                {"no": 144, "op": "-", "code": "return t.entries[key]"},
+                {"no": 145, "op": "+", "code": "shard := &t.shards[hash64(key) & 63]"},
+                {"no": 146, "op": "+", "code": "snap := shard.snapshot.Load()"},
+                {"no": 147, "op": "+", "code": "return snap.Lookup(key)"}
+              ]
+            }
+          ]
+        }
       },
       "right": {
         "badge": "反例：盲目加连接池",
         "tone": "amber",
         "bullets": [
           "压测低负荷时增大池容看似流畅",
-          "热点突增时争抢同把锁致耗时翻倍"
+          "热点突增时争抢同一互斥锁致尾延迟翻倍"
         ],
-        "callout": {
-          "title": "核心排查结论",
-          "text": "互斥临界区不拆解，增加工作协程只会加剧上下文切换与排队。",
-          "tone": "green"
+        "figure": {
+          "kind": "bar_compare",
+          "title": "不同改造方案下的热点读 P99 耗时",
+          "max_value": 80,
+          "items": [
+            {"label": "64 分片无锁快照", "value": 11, "display": "11 ms", "tone": "green"},
+            {"label": "单全局读写锁基准", "value": 38, "display": "38 ms", "tone": "blue"},
+            {"label": "盲目扩大连接池", "value": 74, "display": "74 ms", "tone": "amber"}
+          ]
         }
       },
       "trace_steps": [
-        {"title": "剖析采样", "text": "CPU四成耗在锁等待"},
+        {"title": "剖析采样", "text": "CPU 四成耗在锁等待"},
         {"title": "误区排查", "text": "扩池反而推高尾延迟"},
         {"title": "分片解耦", "text": "读路径零锁读取快照"},
-        {"title": "回归实测", "text": "P99降至十一毫秒"}
+        {"title": "回归实测", "text": "P99 降至十一毫秒"}
       ],
       "notes": "这里用一条真实的排查前后对比说明：最初团队以为是下游连接池不足，放大连接数后高压下 P99 反而从 38ms 恶化到 74ms；抓取火焰图后才发现真正瓶颈在单全局读写锁写饥饿，拆成 64 个无锁原子快照桶后彻底消除。"
     },
@@ -241,22 +253,46 @@
       "columns": [
         {
           "title": "读延迟与吞吐双达标",
-          "body": "无锁分片叠加冷热队列使峰值吞吐升至二十一万，尾延迟降七成。",
-          "evidence": "三组基准负载均稳低于十五毫秒线。",
+          "figure": {
+            "kind": "bar_compare",
+            "title": "热点读 P99 耗时收敛",
+            "max_value": 50,
+            "items": [
+              {"label": "改造前基线", "value": 48, "display": "48 ms", "tone": "amber"},
+              {"label": "冷热分层后", "value": 11, "display": "11 ms", "tone": "blue"}
+            ]
+          },
+          "body": "无锁分片叠加冷热队列使峰值吞吐升至二十一万 QPS，三组纯读基准负载均稳低于十五毫秒。",
           "pill": "只读路径已满足上线",
           "tone": "blue"
         },
         {
           "title": "影子流量零脏读核验",
-          "body": "双跑比对全量快照，千万次并发读写未出现单条新旧版本倒挂。",
-          "evidence": "三项一致性校验脚本全数通过。",
+          "figure": {
+            "kind": "bar_compare",
+            "title": "千万次双跑一致性校验",
+            "max_value": 100,
+            "items": [
+              {"label": "读写一致通过率", "value": 100, "display": "100%", "tone": "green"},
+              {"label": "版本倒挂与脏读", "value": 0, "display": "0 例", "tone": "slate"}
+            ]
+          },
+          "body": "影子集群全量比对新旧版本，千万次并发读写未出现单条脏读，三项校验脚本全数通过。",
           "pill": "零脏读通过一致性门",
           "tone": "green"
         },
         {
           "title": "短板：压缩抢占与内存",
-          "body": "混合写入时后台合并争抢磁盘带宽导致超线；双份快照增加约 16% 内存。",
-          "evidence": "已定位靠压缩限速压低波峰。",
+          "figure": {
+            "kind": "bar_compare",
+            "title": "混写 P99 延迟超出阈值",
+            "max_value": 35,
+            "items": [
+              {"label": "混写 SLA 红线", "value": 25, "display": "25.0 ms", "tone": "navy"},
+              {"label": "后台压缩抢占实测", "value": 29.5, "display": "29.5 ms", "tone": "amber"}
+            ]
+          },
+          "body": "混合写入时后台合并争抢磁盘带宽致超线；双份快照增加约 16% 内存占用，需限速优化。",
           "pill": "混写隔离为下步优先",
           "tone": "amber"
         }

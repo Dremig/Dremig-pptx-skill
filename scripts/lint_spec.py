@@ -19,6 +19,8 @@ CONTENT_LAYOUTS = {
 }
 ALL_LAYOUTS = {"cover", "toc", "closing", *CONTENT_LAYOUTS}
 ALLOWED_TONES = {"blue", "navy", "green", "amber", "slate"}
+ALLOWED_FIGURE_KINDS = {"code_diff", "bar_compare", "image"}
+ALLOWED_DIFF_OPS = {" ", "+", "-", "!"}
 
 
 def _visible_len(text: str) -> int:
@@ -55,11 +57,66 @@ def _check_tones(obj, loc: str, errors: list[str]) -> None:
             _check_tones(item, f"{loc}[{idx}]", errors)
     elif isinstance(obj, dict):
         for k, v in obj.items():
-            if k == "tone" and v is not None:
+            if k in {"tone", "tag_tone"} and v is not None:
                 if not isinstance(v, str) or v not in ALLOWED_TONES:
-                    errors.append(f"{loc}.tone: unsupported tone {v!r} (allowed: {sorted(ALLOWED_TONES)})")
+                    errors.append(f"{loc}.{k}: unsupported tone {v!r} (allowed: {sorted(ALLOWED_TONES)})")
             else:
                 _check_tones(v, f"{loc}.{k}", errors)
+
+
+def _check_figure(fig: object, loc: str, errors: list[str]) -> None:
+    """Validate declarative figure objects (`code_diff`, `bar_compare`, `image`)."""
+    if not isinstance(fig, dict):
+        errors.append(f"{loc}: figure must be an object")
+        return
+    kind = fig.get("kind")
+    if kind not in ALLOWED_FIGURE_KINDS:
+        errors.append(f"{loc}.kind: unsupported figure kind {kind!r} (allowed: {sorted(ALLOWED_FIGURE_KINDS)})")
+        return
+    if kind == "code_diff":
+        if not _is_nonempty_str(fig.get("file")):
+            errors.append(f"{loc}.file: code_diff requires non-empty 'file'")
+        hunks = fig.get("hunks")
+        if not isinstance(hunks, list) or not (1 <= len(hunks) <= 4):
+            errors.append(f"{loc}.hunks: code_diff requires 1..4 hunk objects")
+            return
+        for hi, hunk in enumerate(hunks):
+            if not isinstance(hunk, dict):
+                errors.append(f"{loc}.hunks[{hi}]: hunk must be an object")
+                continue
+            lines = hunk.get("lines")
+            if not isinstance(lines, list) or not lines:
+                errors.append(f"{loc}.hunks[{hi}].lines: requires a non-empty list of lines")
+                continue
+            for li, ln in enumerate(lines):
+                if not isinstance(ln, dict) or not isinstance(ln.get("code"), str):
+                    errors.append(f"{loc}.hunks[{hi}].lines[{li}]: requires string 'code'")
+                    continue
+                op = ln.get("op", " ")
+                if op not in ALLOWED_DIFF_OPS:
+                    errors.append(f"{loc}.hunks[{hi}].lines[{li}].op: unsupported diff op {op!r}")
+    elif kind == "bar_compare":
+        items = fig.get("items")
+        if not isinstance(items, list) or not (2 <= len(items) <= 5):
+            errors.append(f"{loc}.items: bar_compare requires 2..5 items")
+            return
+        max_val = fig.get("max_value")
+        if max_val is not None and (isinstance(max_val, bool) or not isinstance(max_val, (int, float)) or max_val <= 0):
+            errors.append(f"{loc}.max_value: must be a positive number")
+        for ii, it in enumerate(items):
+            val = it.get("value") if isinstance(it, dict) else None
+            if (
+                not isinstance(it, dict)
+                or not _is_nonempty_str(it.get("label"))
+                or not _is_nonempty_str(it.get("display"))
+                or isinstance(val, bool)
+                or not isinstance(val, (int, float))
+                or val < 0
+            ):
+                errors.append(f"{loc}.items[{ii}]: requires non-empty 'label', 'display', and numeric 'value >= 0'")
+    elif kind == "image":
+        if not _is_nonempty_str(fig.get("path")):
+            errors.append(f"{loc}.path: image figure requires non-empty 'path'")
 
 
 def _check_table(tbl: object, loc: str, errors: list[str]) -> None:
@@ -191,6 +248,11 @@ def _check_layout_fields(slide: dict, layout: str, loc: str, errors: list[str]) 
             errors.append(f"{loc}.right.code: must be a list of strings")
         if left_code and right_code:
             errors.append(f"{loc}: at most 1 code block allowed per case_walkthrough slide")
+        for side_name, side_obj in (("left", left), ("right", right)):
+            if side_obj.get("figure") is not None:
+                if side_obj.get("code"):
+                    errors.append(f"{loc}.{side_name}: cannot specify both 'code' and 'figure'")
+                _check_figure(side_obj["figure"], f"{loc}.{side_name}.figure", errors)
 
         trace = slide.get("trace_steps")
         if trace is not None:
@@ -223,6 +285,8 @@ def _check_layout_fields(slide: dict, layout: str, loc: str, errors: list[str]) 
             for ci, col in enumerate(cols):
                 if not isinstance(col, dict) or not _is_nonempty_str(col.get("title")) or not _is_nonempty_str(col.get("body")):
                     errors.append(f"{loc}.columns[{ci}]: requires non-empty 'title' and 'body'")
+                elif col.get("figure") is not None:
+                    _check_figure(col["figure"], f"{loc}.columns[{ci}].figure", errors)
         return
 
     if layout == "roadmap_checklist":
@@ -321,7 +385,7 @@ def lint_spec(spec: dict) -> dict:
                 errors.append(f"slide[{idx}]: consecutive content slides cannot share layout '{layout}'")
             prev_content_layout = layout
 
-        skip = {"layout", "notes", "tone", "code", "mode", "highlight_rows", "col_weights", "dashed"}
+        skip = {"layout", "notes", "tone", "tag_tone", "code", "figure", "mode", "highlight_rows", "col_weights", "dashed", "flow_arrow"}
         strings = _collect_strings(slide, skip_keys=skip)
         notes = str(slide.get("notes") or "").strip()
         slide_stats.append({

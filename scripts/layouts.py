@@ -2,6 +2,8 @@
 """Coordinate-free slide layout renderers for dremig-pptx."""
 from __future__ import annotations
 
+from pathlib import Path
+from PIL import Image, ImageDraw
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 
 from ooxml_helpers import (
@@ -9,6 +11,7 @@ from ooxml_helpers import (
     CANVAS_W_PX,
     CONTENT_W,
     CONTENT_X,
+    FontCache,
     ThemePalette,
     add_arrow_connector,
     add_box,
@@ -19,7 +22,9 @@ from ooxml_helpers import (
     add_text_box,
     px,
     set_run_font,
+    wrap_text_lines,
 )
+from render_figures import add_figure
 
 
 def render_standalone_chrome(
@@ -174,6 +179,8 @@ def render_metrics_evolution(slide, spec: dict, theme: ThemePalette) -> None:
     y_top = 166.0 if spec.get("takeaway") else 118.0
 
     kpis = list(spec.get("kpis") or ())[:4]
+    has_detail = any(bool(k.get("detail")) for k in kpis)
+    kpi_h = 146.0 if has_detail else 112.0
     if kpis:
         gap = 20.0
         n = len(kpis)
@@ -181,16 +188,25 @@ def render_metrics_evolution(slide, spec: dict, theme: ThemePalette) -> None:
         for i, kpi in enumerate(kpis):
             x = CONTENT_X + i * (w + gap)
             fill, _bdr, acc = theme.tone(kpi.get("tone"))
-            add_box(slide, x, y_top, w, 146, fill=fill, line=None, radius=0.06)
+            add_box(slide, x, y_top, w, kpi_h, fill=fill, line=None, radius=0.06)
             lines = [
-                {"text": str(kpi.get("value", "")), "size": 28.0, "bold": True, "color": acc},
-                {"text": str(kpi.get("label", "")), "size": 14.0, "bold": True, "color": theme.ink, "space_before": 6},
+                {"text": str(kpi.get("value", "")), "size": 28.0 if has_detail else 29.0, "bold": True, "color": acc},
+                {"text": str(kpi.get("label", "")), "size": 14.0, "bold": True, "color": theme.ink, "space_before": 6 if has_detail else 7},
             ]
             if kpi.get("detail"):
                 lines.append({"text": str(kpi["detail"]), "size": 12.5, "color": theme.muted, "space_before": 5})
-            add_text_box(slide, x + 14, y_top + 12, w - 28, 124, lines, theme)
+            add_text_box(
+                slide,
+                x + 14,
+                y_top + (12 if has_detail else 10),
+                w - 28,
+                kpi_h - (22 if has_detail else 20),
+                lines,
+                theme,
+                anchor=MSO_ANCHOR.TOP if has_detail else MSO_ANCHOR.MIDDLE,
+            )
 
-    y_bot = y_top + 166.0
+    y_bot = y_top + ((kpi_h + 20.0) if kpis else 0.0)
     h_bot = 666.0 - y_bot
     tbl_spec = spec.get("table") or {}
     left_w = 640.0
@@ -356,77 +372,99 @@ def render_pipeline_flow(slide, spec: dict, theme: ThemePalette) -> None:
             add_text_box(slide, cx + 18, y_cards + 18, cw - 36, h_cards - 32, lines, theme)
 
 
-def render_case_walkthrough(slide, spec: dict, theme: ThemePalette) -> None:
-    add_takeaway_banner(slide, str(spec.get("takeaway") or ""), theme)
-    y_top = 166.0 if spec.get("takeaway") else 118.0
-    trace = list(spec.get("trace_steps") or ())[:5]
-    h_main = 322.0 if trace else 490.0
+def _estimate_bullets_height(bullets: list[str], box_w: float, size_pt: float) -> float:
+    scratch = ImageDraw.Draw(Image.new("RGB", (4, 4)))
+    font = FontCache().get(size_pt * (96.0 / 72.0))
+    avail_w = max(20.0, box_w - 8.0)
+    total_lines = sum(len(wrap_text_lines(scratch, f"• {b}", font, avail_w)) for b in bullets)
+    line_h = size_pt * (96.0 / 72.0) * 1.24
+    return total_lines * line_h + max(0, len(bullets) - 1) * 4.5 + 8.0
 
-    left = spec.get("left") or {}
-    right = spec.get("right") or {}
-    left_w = 540.0
-    gap = 52.0
-    right_x = CONTENT_X + left_w + gap
-    right_w = CONTENT_W - left_w - gap
 
-    # Left panel
-    add_box(slide, CONTENT_X, y_top, left_w, h_main, fill="FFFFFF", line=theme.border, line_pt=1.2, radius=0.04)
-    _, _, l_acc = theme.tone(left.get("tone") or "blue")
-    y_cur = y_top + 16.0
-    if left.get("badge"):
-        l_badge = str(left["badge"])
-        l_pill_w = min(left_w - 36, max(210.0, len(l_badge) * 16.0 + 32.0))
-        add_pill(slide, CONTENT_X + 18, y_cur, l_pill_w, 30, l_badge, theme, fill=l_acc, text_color="FFFFFF", size_pt=12.5)
-        y_cur += 40.0
-    if left.get("bullets"):
-        l_lines = [{"text": f"• {b}", "size": 13.0, "color": theme.ink, "space_before": 4 if i else 0} for i, b in enumerate(left["bullets"])]
-        b_h = min(84.0, 20.0 + len(l_lines) * 26.0)
-        add_text_box(slide, CONTENT_X + 18, y_cur, left_w - 36, b_h, l_lines, theme)
+def _render_case_panel(
+    slide,
+    panel: dict,
+    x: float,
+    y_top: float,
+    panel_w: float,
+    h_main: float,
+    theme: ThemePalette,
+    default_tone: str,
+    base_dir: Path | None,
+) -> None:
+    """Render one comparison panel in `case_walkthrough` with optional badge, bullets, figure/code, and callout."""
+    add_box(slide, x, y_top, panel_w, h_main, fill="FFFFFF", line=theme.border, line_pt=1.2, radius=0.04)
+    _, _, acc = theme.tone(panel.get("tone") or default_tone)
+    y_cur = y_top + 14.0
+    if panel.get("badge"):
+        badge = str(panel["badge"])
+        pill_w = min(panel_w - 32, max(200.0, len(badge) * 16.0 + 32.0))
+        add_pill(slide, x + 16, y_cur, pill_w, 28, badge, theme, fill=acc, text_color="FFFFFF", size_pt=12.5)
+        y_cur += 36.0
+
+    callout = panel.get("callout")
+    bottom_reserve = 92.0 if callout else 12.0
+    bullets = list(panel.get("bullets") or ())
+    if bullets:
+        b_size = 13.0 if (panel.get("figure") or panel.get("code")) else 14.0
+        b_lines = [{"text": f"• {b}", "size": b_size, "color": theme.ink, "space_before": 4 if i else 0} for i, b in enumerate(bullets)]
+        if panel.get("figure") or panel.get("code"):
+            b_h = _estimate_bullets_height([str(b) for b in bullets], panel_w - 32, b_size)
+        else:
+            b_h = max(60.0, y_top + h_main - bottom_reserve - y_cur)
+        add_text_box(slide, x + 16, y_cur, panel_w - 32, b_h, b_lines, theme)
         y_cur += b_h + 6.0
-    if left.get("code"):
+
+    avail_h = y_top + h_main - bottom_reserve - y_cur
+    if panel.get("figure") and avail_h > 40.0:
+        add_figure(slide, panel["figure"], x + 16, y_cur, panel_w - 32, avail_h, theme, base_dir=base_dir)
+    elif panel.get("code") and avail_h > 40.0:
         code_lines = []
-        for ln in left["code"]:
+        for ln in panel["code"]:
             s = str(ln)
             color = "15803D" if s.startswith("+") else ("C2571A" if s.startswith("-") else "334155")
             code_lines.append({"text": s, "size": 11.0, "bold": s.startswith(("+", "-")), "color": color, "mono": True, "space_before": 2})
-        c_h = y_top + h_main - y_cur - 12.0
-        add_box(slide, CONTENT_X + 18, y_cur, left_w - 36, max(96.0, c_h), fill="F1F5F9", line="CBD5E1", line_pt=1.0, radius=0.04)
-        add_text_box(slide, CONTENT_X + 26, y_cur + 8, left_w - 52, max(80.0, c_h - 14), code_lines, theme, line_spacing=1.12)
+        add_box(slide, x + 16, y_cur, panel_w - 32, avail_h, fill="F1F5F9", line="CBD5E1", line_pt=1.0, radius=0.04)
+        add_text_box(slide, x + 24, y_cur + 8, panel_w - 48, max(60.0, avail_h - 14), code_lines, theme, line_spacing=1.12)
 
-    add_arrow_connector(slide, CONTENT_X + left_w + 8, y_top + h_main / 2.0, right_x - 8, y_top + h_main / 2.0, "C2571A", width_pt=2.2)
-
-    # Right panel
-    add_box(slide, right_x, y_top, right_w, h_main, fill="FFFFFF", line=theme.border, line_pt=1.2, radius=0.04)
-    _, _, r_acc = theme.tone(right.get("tone") or "green")
-    ry = y_top + 16.0
-    if right.get("badge"):
-        r_badge = str(right["badge"])
-        r_pill_w = min(right_w - 36, max(210.0, len(r_badge) * 16.0 + 32.0))
-        add_pill(slide, right_x + 18, ry, r_pill_w, 30, r_badge, theme, fill=r_acc, text_color="FFFFFF", size_pt=12.5)
-        ry += 40.0
-    if right.get("bullets"):
-        r_lines = [{"text": f"• {b}", "size": 14.0, "color": theme.ink, "space_before": 6 if i else 0} for i, b in enumerate(right["bullets"])]
-        add_text_box(slide, right_x + 18, ry, right_w - 36, h_main - 160.0, r_lines, theme)
-    callout = right.get("callout")
     if callout:
         c_fill, c_bdr, c_acc = theme.tone(callout.get("tone") or "amber")
-        cy = y_top + h_main - 98.0
-        add_box(slide, right_x + 18, cy, right_w - 36, 82, fill=c_fill, line=c_bdr, line_pt=1.1, radius=0.05)
+        cy = y_top + h_main - 88.0
+        add_box(slide, x + 16, cy, panel_w - 32, 76, fill=c_fill, line=c_bdr, line_pt=1.1, radius=0.05)
         add_text_box(
             slide,
-            right_x + 28,
-            cy + 8,
-            right_w - 56,
-            66,
+            x + 26,
+            cy + 6,
+            panel_w - 52,
+            64,
             [
                 {"text": str(callout.get("title") or ""), "size": 13.5, "bold": True, "color": c_acc},
-                {"text": str(callout.get("text") or ""), "size": 13.0, "color": theme.ink, "space_before": 4},
+                {"text": str(callout.get("text") or ""), "size": 13.0, "color": theme.ink, "space_before": 3},
             ],
             theme,
         )
 
+
+def render_case_walkthrough(slide, spec: dict, theme: ThemePalette, *, base_dir: Path | None = None) -> None:
+    add_takeaway_banner(slide, str(spec.get("takeaway") or ""), theme)
+    y_top = 166.0 if spec.get("takeaway") else 118.0
+    trace = list(spec.get("trace_steps") or ())[:5]
+    h_main = 328.0 if trace else 490.0
+
+    left = spec.get("left") or {}
+    right = spec.get("right") or {}
+    show_arrow = bool(spec.get("flow_arrow", False))
+    gap = 48.0 if show_arrow else 28.0
+    panel_w = (CONTENT_W - gap) / 2.0
+    right_x = CONTENT_X + panel_w + gap
+
+    _render_case_panel(slide, left, CONTENT_X, y_top, panel_w, h_main, theme, "blue", base_dir)
+    if show_arrow:
+        add_arrow_connector(slide, CONTENT_X + panel_w + 8, y_top + h_main / 2.0, right_x - 8, y_top + h_main / 2.0, "C2571A", width_pt=2.2)
+    _render_case_panel(slide, right, right_x, y_top, panel_w, h_main, theme, "green", base_dir)
+
     if trace:
-        y_tr = y_top + h_main + 20.0
+        y_tr = y_top + h_main + 16.0
         h_tr = 666.0 - y_tr
         t_gap = 16.0
         tw = (CONTENT_W - t_gap * (len(trace) - 1)) / len(trace)
@@ -438,7 +476,7 @@ def render_case_walkthrough(slide, spec: dict, theme: ThemePalette) -> None:
             add_oval(slide, tx + 14, y_tr + 14, 26, fill=t_acc)
             add_text_box(slide, tx + 14, y_tr + 14, 26, 26, [{"text": str(i + 1), "size": 12.0, "bold": True, "color": "FFFFFF", "align": PP_ALIGN.CENTER}], theme, anchor=MSO_ANCHOR.MIDDLE, margin_x=0)
             add_text_box(slide, tx + 46, y_tr + 14, tw - 58, 26, [{"text": str(step.get("title") or ""), "size": 14.0, "bold": True, "color": t_acc}], theme, anchor=MSO_ANCHOR.MIDDLE)
-            add_text_box(slide, tx + 14, y_tr + 48, tw - 28, h_tr - 58, [{"text": str(step.get("text") or ""), "size": 12.5, "color": theme.ink}], theme)
+            add_text_box(slide, tx + 14, y_tr + 46, tw - 28, h_tr - 54, [{"text": str(step.get("text") or ""), "size": 12.5, "color": theme.ink}], theme)
 
 
 def render_stage_funnel(slide, spec: dict, theme: ThemePalette) -> None:
@@ -486,7 +524,7 @@ def render_stage_funnel(slide, spec: dict, theme: ThemePalette) -> None:
         )
 
 
-def render_column_attribution(slide, spec: dict, theme: ThemePalette) -> None:
+def render_column_attribution(slide, spec: dict, theme: ThemePalette, *, base_dir: Path | None = None) -> None:
     add_takeaway_banner(slide, str(spec.get("takeaway") or ""), theme)
     y_top = 172.0 if spec.get("takeaway") else 122.0
     h_col = 664.0 - y_top
@@ -500,13 +538,24 @@ def render_column_attribution(slide, spec: dict, theme: ThemePalette) -> None:
         _fill, bdr, acc = theme.tone(col.get("tone"))
         add_box(slide, x, y_top, cw, h_col, fill="F8FAFC", line=bdr, line_pt=1.0, radius=0.05)
         add_box(slide, x, y_top, cw, 6, fill=acc, line=None, radius=None)
-        lines = [
-            {"text": str(col.get("title") or ""), "size": 16.5, "bold": True, "color": theme.navy},
-            {"text": str(col.get("body") or ""), "size": 14.0, "color": theme.ink, "space_before": 14},
-        ]
-        if col.get("evidence"):
-            lines.append({"text": str(col["evidence"]), "size": 13.5, "color": theme.muted, "space_before": 14})
-        add_text_box(slide, x + 20, y_top + 22, cw - 40, h_col - 92, lines, theme)
+        if col.get("figure"):
+            add_text_box(slide, x + 18, y_top + 16, cw - 36, 34, [{"text": str(col.get("title") or ""), "size": 16.0, "bold": True, "color": theme.navy}], theme)
+            fig_h = 186.0
+            add_figure(slide, col["figure"], x + 16, y_top + 54, cw - 32, fig_h, theme, base_dir=base_dir)
+            text_y = y_top + 54 + fig_h + 10.0
+            text_h = h_col - (54 + fig_h + 10.0) - (62.0 if col.get("pill") else 16.0)
+            lines = [{"text": str(col.get("body") or ""), "size": 13.5, "color": theme.ink}]
+            if col.get("evidence"):
+                lines.append({"text": str(col["evidence"]), "size": 13.0, "color": theme.muted, "space_before": 8})
+            add_text_box(slide, x + 18, text_y, cw - 36, max(60.0, text_h), lines, theme)
+        else:
+            lines = [
+                {"text": str(col.get("title") or ""), "size": 16.5, "bold": True, "color": theme.navy},
+                {"text": str(col.get("body") or ""), "size": 14.0, "color": theme.ink, "space_before": 14},
+            ]
+            if col.get("evidence"):
+                lines.append({"text": str(col["evidence"]), "size": 13.5, "color": theme.muted, "space_before": 14})
+            add_text_box(slide, x + 20, y_top + 22, cw - 40, h_col - 92, lines, theme)
         if col.get("pill"):
             add_pill(slide, x + 20, y_top + h_col - 56, cw - 40, 36, str(col["pill"]), theme, fill=acc, text_color="FFFFFF", size_pt=12.5)
 

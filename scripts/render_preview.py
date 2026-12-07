@@ -12,7 +12,9 @@ import zipfile
 from pathlib import Path
 
 from lxml import etree
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
+
+from ooxml_helpers import FontCache as _FontCache, hex_to_rgb as _hex_to_rgb, wrap_text_lines as _wrap_text
 
 NS = {
     "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
@@ -24,61 +26,6 @@ NS = {
 EMU_PER_PX = 9525.0
 CANVAS_W = 1280
 CANVAS_H = 720
-
-CJK_FONT_CANDIDATES = (
-    "/System/Library/Fonts/Hiragino Sans GB.ttc",
-    "/System/Library/Fonts/STHeiti Light.ttc",
-    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-    "C:/Windows/Fonts/msyh.ttc",
-)
-MONO_FONT_CANDIDATES = (
-    "/System/Library/Fonts/Menlo.ttc",
-    "/System/Library/Fonts/SFNSMono.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-    "C:/Windows/Fonts/consola.ttf",
-)
-
-
-def _find_font_file(candidates: tuple[str, ...]) -> str | None:
-    for path in candidates:
-        if Path(path).is_file():
-            return path
-    return None
-
-
-class _FontCache:
-    def __init__(self) -> None:
-        self.cjk_path = _find_font_file(CJK_FONT_CANDIDATES)
-        self.mono_path = _find_font_file(MONO_FONT_CANDIDATES) or self.cjk_path
-        self._cache: dict[tuple[bool, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
-
-    def get(self, size_px: int, *, mono: bool = False):
-        key = (mono, max(8, size_px))
-        if key in self._cache:
-            return self._cache[key]
-        path = self.mono_path if mono else self.cjk_path
-        if path:
-            try:
-                font = ImageFont.truetype(path, key[1])
-                self._cache[key] = font
-                return font
-            except Exception:
-                pass
-        font = ImageFont.load_default()
-        self._cache[key] = font
-        return font
-
-
-def _hex_to_rgb(val: str | None, default: tuple[int, int, int] = (30, 41, 59)) -> tuple[int, int, int]:
-    if not val or len(val) < 6:
-        return default
-    try:
-        return int(val[0:2], 16), int(val[2:4], 16), int(val[4:6], 16)
-    except ValueError:
-        return default
 
 
 def _extract_fill(el, default_none: bool = True) -> tuple[int, int, int] | None:
@@ -118,27 +65,6 @@ def _extract_line(spPr) -> tuple[tuple[int, int, int] | None, float, bool]:
     w_px = max(1.0, w_emu / EMU_PER_PX)
     dashed = ln.find("a:prstDash", NS) is not None
     return color, w_px, dashed
-
-
-def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font, max_w: float) -> list[str]:
-    if max_w <= 10:
-        return [text]
-    lines: list[str] = []
-    for raw_line in text.split("\n"):
-        if not raw_line:
-            lines.append("")
-            continue
-        cur = ""
-        for ch in raw_line:
-            cand = cur + ch
-            if cur and draw.textlength(cand, font=font) > max_w:
-                lines.append(cur)
-                cur = ch
-            else:
-                cur = cand
-        if cur:
-            lines.append(cur)
-    return lines or [""]
 
 
 def _draw_txBody(
@@ -188,8 +114,9 @@ def _draw_txBody(
         lat = rPr.find("a:latin", NS) if rPr is not None else None
         face = (lat.get("typeface") or "") if lat is not None else ""
         mono = any(m in face.lower() for m in ("consolas", "menlo", "mono"))
+        is_bold = rPr.get("b") == "1" if rPr is not None else False
         color = _extract_fill(rPr, default_none=True) or default_color
-        font = fonts.get(size_px, mono=mono)
+        font = fonts.get(size_px, mono=mono, bold=is_bold)
         wrapped = txt.split("\n") if wrap_attr == "none" else _wrap_text(draw, txt, font, avail_w)
         line_h = max(12.0, size_px * 1.24)
         p_h = spc_bef + len(wrapped) * line_h

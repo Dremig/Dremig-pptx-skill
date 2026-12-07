@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from lxml import etree
+from PIL import ImageFont
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
@@ -17,6 +19,97 @@ CONTENT_X = 64
 CONTENT_Y = 105
 CONTENT_W = 1152
 CONTENT_BOTTOM = 670
+
+CJK_FONT_CANDIDATES = (
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/STHeiti Light.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "C:/Windows/Fonts/msyh.ttc",
+)
+MONO_FONT_CANDIDATES = (
+    "/System/Library/Fonts/Menlo.ttc",
+    "/System/Library/Fonts/SFNSMono.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    "C:/Windows/Fonts/consola.ttf",
+)
+
+
+def find_font_file(candidates: tuple[str, ...]) -> str | None:
+    """Return the first existing font file path from candidate locations."""
+    for path in candidates:
+        if Path(path).is_file():
+            return path
+    return None
+
+
+def hex_to_rgb(val: str | None, default: tuple[int, int, int] = (30, 41, 59)) -> tuple[int, int, int]:
+    """Convert a 6-digit hex color string to an `(r, g, b)` tuple."""
+    if not val or len(val) < 6:
+        return default
+    try:
+        return int(val[0:2], 16), int(val[2:4], 16), int(val[4:6], 16)
+    except ValueError:
+        return default
+
+
+class FontCache:
+    """Lazy cross-platform Pillow font cache for CJK and monospace faces."""
+
+    def __init__(self) -> None:
+        self.cjk_path = find_font_file(CJK_FONT_CANDIDATES)
+        self.mono_path = find_font_file(MONO_FONT_CANDIDATES) or self.cjk_path
+        self._cache: dict[tuple[bool, bool, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
+
+    def get(self, size_px: int, *, mono: bool = False, bold: bool = False):
+        sz = max(8, int(round(size_px)))
+        key = (mono, bold, sz)
+        if key in self._cache:
+            return self._cache[key]
+        path = self.mono_path if mono else self.cjk_path
+        if path:
+            # macOS .ttc packs Regular at index 0 and Bold/W6 at index 1 (Menlo) or 2 (Hiragino Sans GB).
+            indices = ((1, 0) if mono else (2, 1, 0)) if bold else (0,)
+            for idx in indices:
+                try:
+                    font = ImageFont.truetype(path, sz, index=idx)
+                    self._cache[key] = font
+                    return font
+                except Exception:
+                    continue
+            try:
+                font = ImageFont.truetype(path, sz)
+                self._cache[key] = font
+                return font
+            except Exception:
+                pass
+        font = ImageFont.load_default()
+        self._cache[key] = font
+        return font
+
+
+def wrap_text_lines(draw, text: str, font, max_w: float) -> list[str]:
+    """Wrap `text` into display lines whose rendered width stays within `max_w`."""
+    if max_w <= 10:
+        return [text]
+    lines: list[str] = []
+    for raw_line in text.split("\n"):
+        if not raw_line:
+            lines.append("")
+            continue
+        cur = ""
+        for ch in raw_line:
+            cand = cur + ch
+            if cur and draw.textlength(cand, font=font) > max_w:
+                lines.append(cur)
+                cur = ch
+            else:
+                cur = cand
+        if cur:
+            lines.append(cur)
+    return lines or [""]
 
 
 def px(val: float) -> int:

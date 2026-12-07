@@ -108,11 +108,13 @@ def verify_pptx(
             errors.append(f"notesSlide count ({len(notes_parts)}) != slide count ({len(slide_parts)})")
 
         table_count = 0
+        pic_count = 0
         mismatched_fonts: list[str] = []
         observed_faces: set[str] = set()
         for sp in slide_parts:
             sroot = etree.fromstring(zf.read(sp))
             table_count += len(sroot.findall(".//a:tbl", NS))
+            pic_count += len(sroot.findall(".//p:pic", NS))
             for sp_el in sroot.findall(".//p:sp", NS):
                 if sp_el.find("p:nvSpPr/p:nvPr/p:ph", NS) is not None:
                     ph_text = "".join((t.text or "") for t in sp_el.findall(".//a:t", NS)).strip()
@@ -151,6 +153,14 @@ def verify_pptx(
             )
             if table_count < expected_tables:
                 errors.append(f"native <a:tbl> count {table_count} < expected spec tables {expected_tables}")
+            expected_figures = sum(
+                (1 if isinstance((s.get("left") or {}).get("figure"), dict) else 0)
+                + (1 if isinstance((s.get("right") or {}).get("figure"), dict) else 0)
+                + sum(1 for c in (s.get("columns") or ()) if isinstance(c, dict) and isinstance(c.get("figure"), dict))
+                for s in slides
+            )
+            if pic_count < expected_figures:
+                errors.append(f"embedded <p:pic> count {pic_count} < expected spec figures {expected_figures}")
 
     return {
         "ok": len(errors) == 0,
@@ -160,6 +170,7 @@ def verify_pptx(
         "slides": len(slide_parts) if pptx_path.is_file() else 0,
         "notes": len(notes_parts) if pptx_path.is_file() else 0,
         "native_tables": table_count if pptx_path.is_file() else 0,
+        "embedded_pictures": pic_count if pptx_path.is_file() else 0,
         "observed_faces": sorted(observed_faces) if pptx_path.is_file() else [],
         "errors": errors,
         "warnings": warnings,
