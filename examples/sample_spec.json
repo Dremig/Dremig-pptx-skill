@@ -5,26 +5,13 @@
     "author": "Distributed Storage Engineering Team",
     "date": "2026.06",
     "short_title": "存储尾延迟优化实践",
-    "glossary_translations": {
+    "glossary": {
       "Stage 02": "线上请求轨迹采样",
       "Stage 03": "冷热双层缓存改造",
       "Stage 04": "四类负载影子压测",
       "R1-R3": "读写一致性三项校验",
       "hot_shard_mgr": "热点分片无锁调度器"
-    },
-    "allowed_terms": [
-      "RocksDB",
-      "Redis",
-      "gRPC",
-      "NVMe",
-      "LRU",
-      "LFU",
-      "P99",
-      "P50",
-      "QPS",
-      "CPU",
-      "SSD"
-    ]
+    }
   },
   "slides": [
     {

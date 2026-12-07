@@ -1,180 +1,105 @@
-# `deck_spec.json` 声明式规格文档
+# `deck_spec.json` 声明式规格与消费者契约
 
-`scripts/build_pptx.py` 与 `scripts/lint_spec.py` 消费统一的 JSON 规格文件。大模型无需编写任何 pixel/EMU 坐标、XML 标签或样式字符串。
-
-## 1. 顶层字段
-
-```json
-{
-  "meta": {
-    "title": "完整主标题（用于封面与讲稿）",
-    "subtitle": "副标题 / 场合与日期",
-    "author": "汇报团队或个人",
-    "date": "2026.12",
-    "short_title": "页眉/页脚简称",
-    "glossary_translations": {
-      "内部术语": "听众大白话"
-    },
-    "allowed_terms": ["RocksDB", "gRPC", "NVMe", "P99"]
-  },
-  "slides": [ ... ],
-  "qa": [
-    {"question": "追问问题", "answer": "简明口播回答"}
-  ],
-  "sources": [
-    "数据与实验出处说明"
-  ]
-}
-```
-
-- `allowed_terms`：明确登记的开源工具名、系统缩写或专有名词（不会触发黑话检测）；不得用来豁免 `Stage 03`、`R1-R3`、`*.py` 等内部工程代号。
+`scripts/lint_spec.py`、`scripts/build_pptx.py` 与 `scripts/verify_pptx.py` 消费同一份 `deck_spec.json`。大模型不生成像素坐标、EMU 单位或 XML 字符串；下列每张 Schema 表按 **Dremig-QuickStart 四列契约**定义字段及真实消费者，无消费者的派生字段一律不落盘。
 
 ---
 
-## 2. 10 种内置版式 Schema
+## 1. 顶层与元信息字段
 
-### 2.1 `cover` / `toc` / `closing`（结构页）
-```json
-{"layout": "cover", "title": "...", "subtitle": "...", "author": "...", "date": "...", "notes": "..."}
-{"layout": "toc", "title": "目录", "items": ["第一部分标题", "第二部分标题"], "notes": "..."}
-{"layout": "closing", "title": "谢谢聆听", "subtitle": "请各位老师批评指正", "notes": "..."}
-```
+| 字段路径 | 类型与取值 | 意义 | 消费者 |
+|---|---|---|---|
+| `meta.title` | `str`（必填，非空） | 演示文稿主标题 | `lint_spec.py` · `layouts.py::render_cover` · `build_pptx.py::build_speaker_notes_md` |
+| `meta.short_title` | `str`（必填，非空） | 页脚与讲稿标题简称 | `lint_spec.py` · `layouts.py::render_standalone_chrome` · `build_pptx.py` |
+| `meta.subtitle` | `str`（可选） | 封面默认副标题 | `layouts.py::render_cover` · `build_pptx.py::_populate_template_cover` |
+| `meta.author` | `str`（可选） | 封面默认汇报团队或作者 | `layouts.py::render_cover` · `build_pptx.py::_populate_template_cover` |
+| `meta.date` | `str`（可选） | 封面日期标识 | `layouts.py::render_cover` · `build_pptx.py::_populate_template_cover` |
+| `meta.glossary` | `dict[str, str]`（可选） | `内部标识 -> 汇报统一表述` | `lint_spec.py` · `build_pptx.py::build_speaker_notes_md`（生成讲稿术语对照表） |
+| `slides[]` | `list[dict]`（必填，非空） | 按播放顺序列出的幻灯片规格 | `lint_spec.py` · `build_pptx.py::build_deck` · `verify_pptx.py` |
+| `qa[]` | `list[{question, answer}]`（可选） | 备用答辩问答清单 | `lint_spec.py` · `build_pptx.py::build_speaker_notes_md` |
+| `sources[]` | `list[str]`（可选） | 数字与实验出处清单 | `lint_spec.py` · `build_pptx.py::build_speaker_notes_md` |
 
-### 2.2 `metrics_evolution`（顶部 3–4 指标卡 + 左下原生表 + 右下 3 点收敛判断）
-- 字数上限：`<= 320` 字。
-```json
-{
-  "layout": "metrics_evolution",
-  "title": "页面主标题（<=24字）",
-  "takeaway": "一句话核心总结横幅（<=56字）",
-  "kpis": [
-    {"value": "11 ms", "label": "热点读 P99 延迟", "detail": "较改造前下降 77%", "tone": "blue"}
-  ],
-  "table": {
-    "title": "左下对照表标题",
-    "headers": ["环节", "原假设", "实测结果", "调整方案"],
-    "rows": [["...", "...", "...", "..."]],
-    "footnote": "可选简短注脚"
-  },
-  "summary": {
-    "title": "右下结论栏标题",
-    "items": [{"heading": "要点小标", "text": "要点正文（<=68字）"}]
-  },
-  "notes": "口播讲稿..."
-}
-```
-
-### 2.3 `data_table`（全宽原生表格 + 底部双结论卡）
-- 字数上限：`<= 320` 字。
-```json
-{
-  "layout": "data_table",
-  "title": "...",
-  "takeaway": "...",
-  "table": {
-    "headers": ["列1", "列2", "列3", "列4"],
-    "rows": [["...", "...", "...", "..."]],
-    "highlight_rows": [1],
-    "col_weights": [1.3, 1.8, 0.9, 2.2]
-  },
-  "cards": [
-    {"title": "左下结论标题", "tone": "blue", "bullets": ["简短结论1", "简短结论2"]},
-    {"title": "右下结论标题", "tone": "amber", "bullets": ["简短结论1", "简短结论2"]}
-  ],
-  "notes": "..."
-}
-```
-
-### 2.4 `pipeline_flow`（白底横向 3–5 步带编号流程链 + 底部 3 个说明卡）
-- 字数上限：`<= 240` 字。
-```json
-{
-  "layout": "pipeline_flow",
-  "title": "...",
-  "takeaway": "...",
-  "steps": [
-    {"title": "步骤名", "subtitle": "核心动作简述", "tone": "blue"}
-  ],
-  "feedback_note": "可选流程闭环/反馈箭头说明（<=45字）",
-  "cards": [
-    {"title": "要点1", "body": "机制与边界说明（<=68字）", "tone": "blue", "dashed": true}
-  ],
-  "notes": "..."
-}
-```
-
-### 2.5 `case_walkthrough`（单案例左右解剖 + 底部 4–5 步过程条）
-- 字数上限：`<= 240` 字；最多 `1` 个 `code` 块（`<= 8` 行、`<= 66` 字符/行）。
-```json
-{
-  "layout": "case_walkthrough",
-  "title": "...",
-  "takeaway": "...",
-  "left": {
-    "badge": "案例源头 / 改动机制",
-    "tone": "blue",
-    "bullets": ["机制说明1", "机制说明2"],
-    "code": ["line 1", "- old", "+ new"]
-  },
-  "right": {
-    "badge": "目标验证 / 实测表现",
-    "tone": "green",
-    "bullets": ["现象1", "现象2"],
-    "callout": {"title": "关键结论", "text": "一句话对比结果", "tone": "amber"}
-  },
-  "trace_steps": [
-    {"title": "步骤", "text": "简短结果"}
-  ],
-  "notes": "..."
-}
-```
-
-### 2.6 `stage_funnel`（4–5 列并排漏斗/分阶段递进卡 + 底部横幅）
-- 字数上限：`<= 240` 字。
-```json
-{
-  "layout": "stage_funnel",
-  "title": "...",
-  "takeaway": "...",
-  "stages": [
-    {"label": "阶段", "metric": "数量", "bullets": ["说明1", "说明2"], "tone": "blue"}
-  ],
-  "footer": {"title": "综合发现", "text": "一句话规律或文献对照"},
-  "notes": "..."
-}
-```
-
-### 2.7 `column_attribution`（3–4 个高留白竖列归因卡 + 底部结论胶囊）
-- 字数上限：`<= 240` 字。
-```json
-{
-  "layout": "column_attribution",
-  "title": "...",
-  "takeaway": "...",
-  "columns": [
-    {"title": "归因1", "body": "机制解释...", "evidence": "实证或文献对比...", "pill": "一句话定性", "tone": "amber"}
-  ],
-  "notes": "..."
-}
-```
-
-### 2.8 `roadmap_checklist`（4 卡阶段计划 `cards` 或双区勾选清单 `checklists`）
-- 字数上限：`<= 240` 字。
-```json
-{
-  "layout": "roadmap_checklist",
-  "mode": "cards",
-  "title": "...",
-  "takeaway": "...",
-  "cards": [
-    {"title": "事项1", "body": "具体做法...", "status": "下双周目标", "tone": "blue"}
-  ],
-  "notes": "..."
-}
-```
-当 `mode` 为 `"checklists"` 时改为 `"sections": [{"title": "...", "items": [{"label": "标题", "text": "内容"}]}]`。
+允许的 `tone` 枚举值：`blue`、`navy`、`green`、`amber`、`slate`（由 `ooxml_helpers.ThemePalette.tone` 映射至克制配色，`lint_spec.py` 强制校验）。
 
 ---
 
-## 3. 允许的 `tone` 枚举
-`"blue"` · `"navy"` · `"green"` · `"amber"` · `"slate"`（自动映射至干净克制的浅底深字配色，禁止任意高饱和刺眼渐变）。
+## 2. 十种内置版式与消费者表
+
+### 2.1 结构页：`cover` / `toc` / `closing`
+
+| 字段路径 | 类型与取值 | 意义 | 消费者 |
+|---|---|---|---|
+| `layout` | `"cover"` / `"toc"` / `"closing"` | 指定结构页原型 | `lint_spec.py` · `build_pptx.py::build_deck` |
+| `title` | `str`（必填，非空） | 封面/目录/尾页主标题 | `lint_spec.py` · `layouts.py` · `build_pptx.py` |
+| `subtitle` | `str`（`cover`/`closing` 可选） | 副标题说明 | `layouts.py` · `build_pptx.py::_populate_template_cover` |
+| `author` / `date` | `str`（`cover` 可选） | 覆盖 `meta` 默认署名与日期 | `layouts.py::render_cover` · `build_pptx.py::_populate_template_cover` |
+| `items[]` | `list[str]`（`toc` 必填，`1..8` 项） | 目录条目列表 | `lint_spec.py` · `layouts.py::render_toc` · `build_pptx.py::_populate_template_toc` |
+| `notes` | `str`（必填，非空） | 对应页演讲口播文本 | `lint_spec.py` · `build_pptx.py::build_deck`（写入 PPT notes 与 `讲稿.md`） |
+
+### 2.2 `metrics_evolution`（顶部 KPI + 左下原生表 + 右下收敛栏）
+
+可见字数上限：`<= 320`；标题 `<= 24` 字；导语 `<= 56` 字；单元格 `<= 30` 字；普通条目 `<= 68` 字。
+
+| 字段路径 | 类型与取值 | 意义 | 消费者 |
+|---|---|---|---|
+| `title` / `takeaway` | `str`（`title` 必填，`takeaway` 可选） | 页眉标题与结论横幅 | `lint_spec.py` · `layouts.py::render_metrics_evolution` |
+| `kpis[]` | `list[{value, label, detail?, tone?}]`（`1..4` 项） | 顶部大字指标卡 | `lint_spec.py` · `layouts.py::render_metrics_evolution` |
+| `table` | `{title?, headers[], rows[][], col_weights?, highlight_rows?, footnote?}` | 左下原生 `<a:tbl>` 对照表 | `lint_spec.py::_check_table` · `layouts.py` · `verify_pptx.py` |
+| `summary` | `{title?, items[1..4]}` | 右下要点卡（字符串或 `{heading, text}`） | `lint_spec.py` · `layouts.py::render_metrics_evolution` |
+| `notes` | `str`（`>= 25` 字） | 演讲口播与数字口径补充 | `lint_spec.py` · `build_pptx.py` |
+
+### 2.3 `data_table`（全宽原生表 + 底部双结论卡）
+
+可见字数上限：`<= 320`。
+
+| 字段路径 | 类型与取值 | 意义 | 消费者 |
+|---|---|---|---|
+| `title` / `takeaway` | `str` | 页眉标题与结论横幅 | `lint_spec.py` · `layouts.py::render_data_table` |
+| `table` | `{headers[], rows[][], col_weights?, highlight_rows?}` | 全宽原生 `<a:tbl>` 表 | `lint_spec.py::_check_table` · `layouts.py` · `verify_pptx.py` |
+| `cards[]` | `list[{title, bullets[], tone?}]`（可选，`0..2` 项） | 表下方并列结论卡 | `lint_spec.py` · `layouts.py::render_data_table` |
+| `notes` | `str`（`>= 25` 字） | 演讲口播备注 | `lint_spec.py` · `build_pptx.py` |
+
+### 2.4 `pipeline_flow`（横向流程链 + 底部说明卡）
+
+可见字数上限：`<= 240`。
+
+| 字段路径 | 类型与取值 | 意义 | 消费者 |
+|---|---|---|---|
+| `steps[]` | `list[{title, subtitle?, tone?}]`（`2..5` 项） | 带序号的横向流程节点 | `lint_spec.py` · `layouts.py::render_pipeline_flow` |
+| `feedback_note` | `str`（可选） | 流程下方闭环反馈提示 | `layouts.py::render_pipeline_flow` |
+| `cards[]` | `list[{title, body, tone?, dashed?}]`（可选，`0..3` 项） | 底部机制解释卡片 | `lint_spec.py` · `layouts.py::render_pipeline_flow` |
+
+### 2.5 `case_walkthrough`（单案例左右解剖 + 底部过程条）
+
+可见字数上限：`<= 240`；左右两侧合计至多 `1` 个 `code` 块（`<= 8` 行，每行 `<= 66` 字符）。
+
+| 字段路径 | 类型与取值 | 意义 | 消费者 |
+|---|---|---|---|
+| `left` / `right` | `{badge?, tone?, bullets?, code?, callout?}` | 左右对比面板 | `lint_spec.py` · `layouts.py::render_case_walkthrough` |
+| `trace_steps[]` | `list[{title, text}]`（可选，`0..5` 项） | 底部时序演化条 | `lint_spec.py` · `layouts.py::render_case_walkthrough` |
+
+### 2.6 `stage_funnel`（2–5 列阶段递进卡 + 底部横幅）
+
+可见字数上限：`<= 240`。
+
+| 字段路径 | 类型与取值 | 意义 | 消费者 |
+|---|---|---|---|
+| `stages[]` | `list[{label, metric?, bullets[], tone?}]`（`2..5` 项） | 并列阶段漏斗/保护闸 | `lint_spec.py` · `layouts.py::render_stage_funnel` |
+| `footer` | `{title, text}`（可选） | 底部汇总横幅 | `layouts.py::render_stage_funnel` |
+
+### 2.7 `column_attribution`（2–4 列归因分析卡 + 底部胶囊）
+
+可见字数上限：`<= 240`。
+
+| 字段路径 | 类型与取值 | 意义 | 消费者 |
+|---|---|---|---|
+| `columns[]` | `list[{title, body, evidence?, pill?, tone?}]`（`2..4` 项） | 归因阐述与底部分类胶囊 | `lint_spec.py` · `layouts.py::render_column_attribution` |
+
+### 2.8 `roadmap_checklist`（4 卡阶段计划或双区勾选清单）
+
+可见字数上限：`<= 240`。
+
+| 字段路径 | 类型与取值 | 意义 | 消费者 |
+|---|---|---|---|
+| `mode` | `"cards"` / `"checklists"`（默认由字段推导） | 切换 4 卡视图或双区清单视图 | `lint_spec.py` · `layouts.py::render_roadmap_checklist` |
+| `cards[]` | `list[{title, body, status?, tone?, dashed?}]`（`cards` 模式 `1..4` 项） | 阶段行动卡与状态胶囊 | `lint_spec.py` · `layouts.py::render_roadmap_checklist` |
+| `sections[]` | `list[{title, tone?, items[]}]`（`checklists` 模式 `1..2` 项） | 分组勾选列表 | `lint_spec.py` · `layouts.py::render_roadmap_checklist` |

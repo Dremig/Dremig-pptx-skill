@@ -39,23 +39,49 @@ def test_sample_spec_passes_lint() -> None:
     assert rep["ok"], rep["errors"]
 
 
+def test_lint_validates_layout_schema_and_table_geometry() -> None:
+    # Mismatched table row length -> fail
+    bad_rows = _sample_spec()
+    bad_rows["slides"][3]["table"]["rows"][0] = ["均衡点查读", "≤ 15 ms"]
+    rep = lint_spec(bad_rows)
+    assert not rep["ok"]
+    assert any("expected 5 columns" in err for err in rep["errors"]), rep["errors"]
+
+    # Out-of-range highlight_rows -> fail
+    bad_hl = _sample_spec()
+    bad_hl["slides"][3]["table"]["highlight_rows"] = [99]
+    rep_hl = lint_spec(bad_hl)
+    assert not rep_hl["ok"]
+    assert any("highlight_rows" in err for err in rep_hl["errors"]), rep_hl["errors"]
+
+    # Unsupported tone enum -> fail
+    bad_tone = _sample_spec()
+    bad_tone["slides"][4]["steps"][0]["tone"] = "neon-pink"
+    rep_tone = lint_spec(bad_tone)
+    assert not rep_tone["ok"]
+    assert any("unsupported tone" in err for err in rep_tone["errors"]), rep_tone["errors"]
+
+    # Missing required layout field -> fail
+    bad_layout = _sample_spec()
+    bad_layout["slides"][4].pop("steps", None)
+    rep_layout = lint_spec(bad_layout)
+    assert not rep_layout["ok"]
+    assert any("pipeline_flow requires 2..5 step objects" in err for err in rep_layout["errors"]), rep_layout["errors"]
+
+
 @pytest.mark.parametrize(
-    "bad_text,expected_fragment",
+    "valid_ops_text",
     [
-        ("已在 Stage 03 跑通", "stage_ref"),
-        ("通过 R1-R3 校验", "alpha_code"),
-        ("查看 cache_worker.py 日志", "source_file_ext"),
-        ("启用 --fast-evict 运行", "cli_flag"),
-        ("遇到 HTTP 404 与 OOM 恢复", "ops_noise"),
-        ("全部落地赋能存储升级", "banned hype phrase"),
+        "Stage 03 内存缓存触发 OOM 后重启恢复",
+        "排查 HTTP 404 重试与 cache_worker.py 超时",
+        "运行 pytest 复现 --fast-evict 参数边界",
     ],
 )
-def test_lint_rejects_jargon_ops_noise_and_hype(bad_text: str, expected_fragment: str) -> None:
+def test_lint_does_not_block_technical_terms_by_wordlist(valid_ops_text: str) -> None:
     spec = _sample_spec()
-    spec["slides"][4]["takeaway"] = bad_text
+    spec["slides"][4]["takeaway"] = valid_ops_text
     rep = lint_spec(spec)
-    assert not rep["ok"]
-    assert any(expected_fragment in err for err in rep["errors"]), rep["errors"]
+    assert rep["ok"], rep["errors"]
 
 
 def test_lint_enforces_consecutive_layout_rotation_and_density() -> None:
@@ -99,6 +125,7 @@ def test_standalone_build_verify_and_whitespace(tmp_path: Path) -> None:
     assert not prev["low_whitespace_slides"], prev["slides"]
     assert all(row["whitespace_ratio"] >= 0.42 for row in prev["slides"] if not row["structural"])
     notes_md = out_notes.read_text(encoding="utf-8")
+    assert "术语口径对照" in notes_md
     assert "备用：可能被问到的问题" in notes_md
     assert "数字出处" in notes_md
 

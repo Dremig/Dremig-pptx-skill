@@ -115,14 +115,14 @@ def main() -> int:
 
     # Left panel header (Before)
     cdraw.rounded_rectangle((margin, 18, margin + tw, 60), radius=8, fill=(254, 242, 242), outline=(252, 165, 165), width=2)
-    cdraw.text((margin + 14, 27), f"BEFORE: Unchecked AI Slide ({bad_chars} chars · Stage/R1-R3 jargon · fake boxes)", fill=(185, 28, 28), font=fonts.get(16))
+    cdraw.text((margin + 14, 27), f"BEFORE: Unchecked AI Slide ({bad_chars} chars · nested bento boxes · raw ops dump)", fill=(185, 28, 28), font=fonts.get(16))
     comp.paste(bad_img.resize((tw, th), Image.Resampling.LANCZOS), (margin, top_band))
     cdraw.rectangle((margin, top_band, margin + tw - 1, top_band + th - 1), outline=(203, 213, 225), width=2)
 
     # Right panel header (After)
     rx = margin * 2 + tw
     cdraw.rounded_rectangle((rx, 18, rx + tw, 60), radius=8, fill=(240, 253, 244), outline=(134, 239, 172), width=2)
-    cdraw.text((rx + 14, 27), f"AFTER: dremig-pptx Gate Verified ({good_chars} chars · native <a:tbl> · {good_ws*100:.0f}% whitespace)", fill=(21, 128, 61), font=fonts.get(16))
+    cdraw.text((rx + 14, 27), f"AFTER: dremig-pptx Verified ({good_chars} chars · native <a:tbl> · {good_ws*100:.0f}% whitespace)", fill=(21, 128, 61), font=fonts.get(16))
     comp.paste(good_img.resize((tw, th), Image.Resampling.LANCZOS), (rx, top_band))
     cdraw.rectangle((rx, top_band, rx + tw - 1, top_band + th - 1), outline=(203, 213, 225), width=2)
 

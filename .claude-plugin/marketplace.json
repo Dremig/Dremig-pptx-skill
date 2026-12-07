@@ -10,7 +10,7 @@
     {
       "name": "dremig-pptx",
       "source": "./",
-      "description": "Enforces outline confirmation, jargon/AI-hype linting, layout rotation, native <a:tbl> tables, exact template font preservation, and whitespace verification.",
+      "description": "Enforces Gate-1 outline confirmation, deterministic schema/density/layout-rotation checks, native <a:tbl> OOXML tables, template font preservation, and whitespace verification.",
       "version": "0.1.0",
       "skills": [
         "./SKILL.md"

@@ -252,6 +252,19 @@ def build_speaker_notes_md(spec: dict, out_pptx_name: str) -> str:
         lines.append("")
         lines.append(str(slide.get("notes") or "").strip())
         lines.append("")
+    glossary = meta.get("glossary")
+    if isinstance(glossary, dict) and glossary:
+        lines.extend([
+            "---",
+            "",
+            "## 术语口径对照",
+            "",
+            "| 内部标识 | 汇报统一表述 |",
+            "|---|---|",
+        ])
+        for term, plain in glossary.items():
+            lines.append(f"| `{term}` | {plain} |")
+        lines.append("")
     if spec.get("qa"):
         lines.extend(["---", "", "## 备用：可能被问到的问题", ""])
         for item in spec["qa"]:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic narrative, jargon, density, and layout-variety linter for deck_spec.json."""
+"""Deterministic schema, table-geometry, density, and layout-rotation linter for deck_spec.json."""
 from __future__ import annotations
 
 import argparse
@@ -18,6 +18,7 @@ CONTENT_LAYOUTS = {
     "roadmap_checklist",
 }
 ALL_LAYOUTS = {"cover", "toc", "closing", *CONTENT_LAYOUTS}
+ALLOWED_TONES = {"blue", "navy", "green", "amber", "slate"}
 
 DENSE_DATA_LAYOUTS = {"metrics_evolution", "data_table"}
 DEFAULT_SLIDE_CHAR_CAP = 240
@@ -31,46 +32,14 @@ MAX_CODE_LINES = 8
 MAX_CODE_LINE_LEN = 66
 MIN_CONTENT_NOTES_LEN = 25
 
-UNCONDITIONAL_JARGON_PATTERNS = (
-    ("stage_ref", re.compile(r"\bStage\s*0?\d+(?:\.\d+)?\b", re.IGNORECASE)),
-    ("source_file_ext", re.compile(r"\b[a-zA-Z0-9_.-]+\.(?:py|sh|toml|json|jsonl|xml|yaml|yml)\b")),
-    ("cli_flag", re.compile(r"(?:^|\s)--[a-zA-Z0-9][a-zA-Z0-9_-]*")),
-    ("ops_noise", re.compile(r"(?:队列中|队列评测中|收尾中|进行中|HTTP\s*404|OOM|/dev/shm|pytest|单测通过)")),
-)
-
-MASKABLE_JARGON_PATTERNS = (
-    ("alpha_code", re.compile(r"\b[A-Z]\d+(?:[–-][A-Z]?\d+)?\+?\b")),
-    ("dot_phase", re.compile(r"\b[A-Z]\.\d+\b")),
-    ("dash_code", re.compile(r"\b[A-Z]-[a-z0-9]\b")),
-    ("snake_ident", re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+){1,}\b")),
-)
-
-AI_HYPE_BLACKLIST = (
-    "全部落地",
-    "全面落地",
-    "落地闭环",
-    "形成闭环",
-    "完美闭环",
-    "赋能",
-    "一次物化",
-    "高难突破",
-    "显著提升",
-    "显著区分",
-    "大幅提升",
-    "锐减",
-    "迈向",
-    "攻克",
-    "抓手",
-    "底座治理",
-    "保驾护航",
-    "告别无信息",
-)
-HYPE_PATTERN = re.compile("|".join(re.escape(w) for w in AI_HYPE_BLACKLIST))
-
 
 def _visible_len(text: str) -> int:
     """Count visible non-whitespace characters."""
     return len(re.sub(r"\s+", "", text))
+
+
+def _is_nonempty_str(val: object) -> bool:
+    return isinstance(val, str) and bool(val.strip())
 
 
 def _collect_strings(obj, *, skip_keys: set[str] = (), prefix: str = "") -> list[tuple[str, str]]:
@@ -91,44 +60,211 @@ def _collect_strings(obj, *, skip_keys: set[str] = (), prefix: str = "") -> list
     return out
 
 
-def _mask_allowed(text: str, allowed_terms: list[str]) -> str:
-    masked = text
-    for term in sorted(allowed_terms, key=len, reverse=True):
-        if not term:
-            continue
-        # Never let allowed_terms disguise unconditional engineering codes/files/flags.
-        if any(pat.search(term) for _, pat in UNCONDITIONAL_JARGON_PATTERNS):
-            continue
-        masked = masked.replace(term, " ")
-    return masked
+def _check_tones(obj, loc: str, errors: list[str]) -> None:
+    """Validate that every non-null `tone` field belongs to ALLOWED_TONES."""
+    if isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            _check_tones(item, f"{loc}[{idx}]", errors)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == "tone" and v is not None:
+                if not isinstance(v, str) or v not in ALLOWED_TONES:
+                    errors.append(f"{loc}.tone: unsupported tone {v!r} (allowed: {sorted(ALLOWED_TONES)})")
+            else:
+                _check_tones(v, f"{loc}.{k}", errors)
 
 
-def _check_text_jargon_and_hype(
-    text: str,
-    *,
-    location: str,
-    allowed_terms: list[str],
-    glossary: dict[str, str],
-    errors: list[str],
-) -> None:
-    for kind, pat in UNCONDITIONAL_JARGON_PATTERNS:
-        m = pat.search(text)
-        if m:
-            tok = m.group(0).strip()
-            hint = f" (try '{glossary[tok]}')" if tok in glossary else ""
-            errors.append(f"{location}: forbidden internal/ops term ({kind}) '{tok}'{hint}")
+def _check_table(tbl: object, loc: str, errors: list[str]) -> None:
+    """Validate header/row rectangularity, column weights, and highlight row bounds."""
+    if not isinstance(tbl, dict):
+        errors.append(f"{loc}: table must be an object")
+        return
 
-    masked = _mask_allowed(text, allowed_terms)
-    for kind, pat in MASKABLE_JARGON_PATTERNS:
-        m = pat.search(masked)
-        if m:
-            tok = m.group(0).strip()
-            hint = f" -> '{glossary[tok]}'" if tok in glossary else ""
-            errors.append(f"{location}: untranslated jargon ({kind}) '{tok}'{hint}")
+    headers = tbl.get("headers")
+    if not isinstance(headers, list) or not headers or not all(_is_nonempty_str(h) for h in headers):
+        errors.append(f"{loc}.headers: must be a non-empty list of non-empty strings")
+        return
+    n_cols = len(headers)
 
-    hm = HYPE_PATTERN.search(text)
-    if hm:
-        errors.append(f"{location}: banned hype phrase '{hm.group(0)}' (use concrete action + numbers)")
+    rows = tbl.get("rows")
+    if not isinstance(rows, list) or not rows:
+        errors.append(f"{loc}.rows: must be a non-empty list of rows")
+        return
+    for ri, row in enumerate(rows):
+        if not isinstance(row, list) or len(row) != n_cols:
+            got = len(row) if isinstance(row, list) else type(row).__name__
+            errors.append(f"{loc}.rows[{ri}]: expected {n_cols} columns to match headers, got {got}")
+
+    col_weights = tbl.get("col_weights")
+    if col_weights is not None:
+        valid_weights = (
+            isinstance(col_weights, list)
+            and len(col_weights) == n_cols
+            and all(isinstance(w, (int, float)) and not isinstance(w, bool) and w > 0 for w in col_weights)
+        )
+        if not valid_weights:
+            errors.append(f"{loc}.col_weights: must be a list of {n_cols} positive numbers")
+
+    highlight_rows = tbl.get("highlight_rows")
+    if highlight_rows is not None:
+        if not isinstance(highlight_rows, list) or any(
+            not isinstance(r, int) or isinstance(r, bool) or r < 0 or r >= len(rows)
+            for r in highlight_rows
+        ):
+            errors.append(f"{loc}.highlight_rows: row indices must be integers in 0..{len(rows) - 1}")
+
+
+def _check_layout_fields(slide: dict, layout: str, loc: str, errors: list[str]) -> None:
+    """Validate required fields, cardinality bounds, and table geometry for each layout."""
+    if layout == "toc":
+        items = slide.get("items")
+        if not isinstance(items, list) or not (1 <= len(items) <= 8) or not all(_is_nonempty_str(x) for x in items):
+            errors.append(f"{loc}.items: toc requires 1..8 non-empty strings")
+        return
+
+    if layout == "metrics_evolution":
+        kpis = slide.get("kpis")
+        if not isinstance(kpis, list) or not (1 <= len(kpis) <= 4):
+            errors.append(f"{loc}.kpis: metrics_evolution requires 1..4 KPI objects")
+        else:
+            for ki, kpi in enumerate(kpis):
+                if not isinstance(kpi, dict) or not _is_nonempty_str(kpi.get("value")) or not _is_nonempty_str(kpi.get("label")):
+                    errors.append(f"{loc}.kpis[{ki}]: requires non-empty 'value' and 'label'")
+
+        _check_table(slide.get("table"), f"{loc}.table", errors)
+
+        summary = slide.get("summary")
+        if not isinstance(summary, dict):
+            errors.append(f"{loc}.summary: must be an object")
+        else:
+            s_items = summary.get("items")
+            if not isinstance(s_items, list) or not (1 <= len(s_items) <= 4):
+                errors.append(f"{loc}.summary.items: requires 1..4 items")
+            else:
+                for si, item in enumerate(s_items):
+                    if isinstance(item, str):
+                        if not item.strip():
+                            errors.append(f"{loc}.summary.items[{si}]: item must be non-empty")
+                    elif isinstance(item, dict):
+                        if not (_is_nonempty_str(item.get("heading")) or _is_nonempty_str(item.get("text"))):
+                            errors.append(f"{loc}.summary.items[{si}]: requires 'heading' or 'text'")
+                    else:
+                        errors.append(f"{loc}.summary.items[{si}]: must be string or object")
+        return
+
+    if layout == "data_table":
+        _check_table(slide.get("table"), f"{loc}.table", errors)
+        cards = slide.get("cards")
+        if cards is not None:
+            if not isinstance(cards, list) or len(cards) > 2:
+                errors.append(f"{loc}.cards: data_table supports 0..2 summary cards")
+            else:
+                for ci, card in enumerate(cards):
+                    bullets = card.get("bullets") if isinstance(card, dict) else None
+                    if (
+                        not isinstance(card, dict)
+                        or not _is_nonempty_str(card.get("title"))
+                        or not isinstance(bullets, list)
+                        or not bullets
+                        or not all(_is_nonempty_str(b) for b in bullets)
+                    ):
+                        errors.append(f"{loc}.cards[{ci}]: requires non-empty 'title' and 'bullets'")
+        return
+
+    if layout == "pipeline_flow":
+        steps = slide.get("steps")
+        if not isinstance(steps, list) or not (2 <= len(steps) <= 5):
+            errors.append(f"{loc}.steps: pipeline_flow requires 2..5 step objects")
+        else:
+            for si, st in enumerate(steps):
+                if not isinstance(st, dict) or not _is_nonempty_str(st.get("title")):
+                    errors.append(f"{loc}.steps[{si}]: requires non-empty 'title'")
+        cards = slide.get("cards")
+        if cards is not None:
+            if not isinstance(cards, list) or len(cards) > 3:
+                errors.append(f"{loc}.cards: pipeline_flow supports 0..3 explanation cards")
+            else:
+                for ci, card in enumerate(cards):
+                    if not isinstance(card, dict) or not _is_nonempty_str(card.get("title")) or not _is_nonempty_str(card.get("body")):
+                        errors.append(f"{loc}.cards[{ci}]: requires non-empty 'title' and 'body'")
+        return
+
+    if layout == "case_walkthrough":
+        left = slide.get("left")
+        right = slide.get("right")
+        if not isinstance(left, dict) or not isinstance(right, dict):
+            errors.append(f"{loc}: case_walkthrough requires both 'left' and 'right' objects")
+            return
+        left_code = left.get("code")
+        right_code = right.get("code")
+        if left_code is not None and not isinstance(left_code, list):
+            errors.append(f"{loc}.left.code: must be a list of strings")
+        if right_code is not None and not isinstance(right_code, list):
+            errors.append(f"{loc}.right.code: must be a list of strings")
+        if left_code and right_code:
+            errors.append(f"{loc}: at most 1 code block allowed per case_walkthrough slide")
+        code = (left_code if isinstance(left_code, list) else []) or (right_code if isinstance(right_code, list) else [])
+        if len(code) > MAX_CODE_LINES:
+            errors.append(f"{loc}.code: {len(code)} lines exceeds cap {MAX_CODE_LINES}")
+        for li, line in enumerate(code):
+            if len(str(line)) > MAX_CODE_LINE_LEN:
+                errors.append(f"{loc}.code[{li}]: {len(str(line))} chars exceeds {MAX_CODE_LINE_LEN}")
+
+        trace = slide.get("trace_steps")
+        if trace is not None:
+            if not isinstance(trace, list) or len(trace) > 5 or not all(isinstance(t, dict) for t in trace):
+                errors.append(f"{loc}.trace_steps: must be a list of 0..5 step objects")
+        return
+
+    if layout == "stage_funnel":
+        stages = slide.get("stages")
+        if not isinstance(stages, list) or not (2 <= len(stages) <= 5):
+            errors.append(f"{loc}.stages: stage_funnel requires 2..5 stage objects")
+        else:
+            for si, st in enumerate(stages):
+                bullets = st.get("bullets") if isinstance(st, dict) else None
+                if (
+                    not isinstance(st, dict)
+                    or not _is_nonempty_str(st.get("label"))
+                    or not isinstance(bullets, list)
+                    or not bullets
+                    or not all(_is_nonempty_str(b) for b in bullets)
+                ):
+                    errors.append(f"{loc}.stages[{si}]: requires non-empty 'label' and 'bullets'")
+        return
+
+    if layout == "column_attribution":
+        cols = slide.get("columns")
+        if not isinstance(cols, list) or not (2 <= len(cols) <= 4):
+            errors.append(f"{loc}.columns: column_attribution requires 2..4 column objects")
+        else:
+            for ci, col in enumerate(cols):
+                if not isinstance(col, dict) or not _is_nonempty_str(col.get("title")) or not _is_nonempty_str(col.get("body")):
+                    errors.append(f"{loc}.columns[{ci}]: requires non-empty 'title' and 'body'")
+        return
+
+    if layout == "roadmap_checklist":
+        mode = slide.get("mode") or ("checklists" if slide.get("sections") else "cards")
+        if mode not in {"cards", "checklists"}:
+            errors.append(f"{loc}.mode: unsupported roadmap_checklist mode {mode!r}")
+            return
+        if mode == "checklists":
+            sections = slide.get("sections")
+            if not isinstance(sections, list) or not (1 <= len(sections) <= 2):
+                errors.append(f"{loc}.sections: checklists mode requires 1..2 section objects")
+            else:
+                for si, sec in enumerate(sections):
+                    items = sec.get("items") if isinstance(sec, dict) else None
+                    if not isinstance(sec, dict) or not isinstance(items, list) or not items:
+                        errors.append(f"{loc}.sections[{si}].items: requires non-empty list of items")
+        else:
+            cards = slide.get("cards")
+            if not isinstance(cards, list) or not (1 <= len(cards) <= 4):
+                errors.append(f"{loc}.cards: cards mode requires 1..4 card objects")
+            else:
+                for ci, card in enumerate(cards):
+                    if not isinstance(card, dict) or not _is_nonempty_str(card.get("title")) or not _is_nonempty_str(card.get("body")):
+                        errors.append(f"{loc}.cards[{ci}]: requires non-empty 'title' and 'body'")
 
 
 def _check_slide_structure(slide: dict, idx: int, errors: list[str]) -> None:
@@ -137,6 +273,8 @@ def _check_slide_structure(slide: dict, idx: int, errors: list[str]) -> None:
     if layout not in ALL_LAYOUTS:
         errors.append(f"{loc}: unsupported layout {layout!r}")
         return
+
+    _check_tones(slide, loc, errors)
 
     title = str(slide.get("title") or "")
     if not title.strip():
@@ -154,10 +292,11 @@ def _check_slide_structure(slide: dict, idx: int, errors: list[str]) -> None:
     elif not notes:
         errors.append(f"{loc}.notes: speaker notes must be non-empty")
 
+    _check_layout_fields(slide, layout, loc, errors)
+
     if layout not in CONTENT_LAYOUTS:
         return
 
-    # Collect visible slide body prose (exclude layout, notes, tone, code, mode, highlight_rows, col_weights)
     skip = {"layout", "notes", "tone", "code", "mode", "highlight_rows", "col_weights", "dashed"}
     strings = _collect_strings(slide, skip_keys=skip)
     total_chars = sum(_visible_len(s) for _, s in strings)
@@ -165,7 +304,6 @@ def _check_slide_structure(slide: dict, idx: int, errors: list[str]) -> None:
     if total_chars > cap:
         errors.append(f"{loc} ({layout}): total visible text {total_chars} chars exceeds cap {cap}")
 
-    # Item-level length caps
     for fpath, s in strings:
         if ".rows[" in fpath or fpath.startswith("table.headers"):
             if _visible_len(s) > CELL_CHAR_CAP:
@@ -173,32 +311,24 @@ def _check_slide_structure(slide: dict, idx: int, errors: list[str]) -> None:
         elif fpath not in {"title", "takeaway"} and _visible_len(s) > ITEM_CHAR_CAP:
             errors.append(f"{loc}.{fpath}: item ({_visible_len(s)} chars) exceeds cap {ITEM_CHAR_CAP}")
 
-    # Pill count cap
     pill_count = 0
     if layout == "case_walkthrough":
         pill_count += int(bool((slide.get("left") or {}).get("badge")))
         pill_count += int(bool((slide.get("right") or {}).get("badge")))
     elif layout == "stage_funnel":
-        pill_count += sum(1 for st in (slide.get("stages") or ()) if st.get("metric"))
+        stages = slide.get("stages")
+        if isinstance(stages, list):
+            pill_count += sum(1 for st in stages if isinstance(st, dict) and st.get("metric"))
     elif layout == "column_attribution":
-        pill_count += sum(1 for col in (slide.get("columns") or ()) if col.get("pill"))
+        cols = slide.get("columns")
+        if isinstance(cols, list):
+            pill_count += sum(1 for col in cols if isinstance(col, dict) and col.get("pill"))
     elif layout == "roadmap_checklist" and slide.get("mode", "cards") == "cards":
-        pill_count += sum(1 for c in (slide.get("cards") or ()) if c.get("status"))
+        cards = slide.get("cards")
+        if isinstance(cards, list):
+            pill_count += sum(1 for c in cards if isinstance(c, dict) and c.get("status"))
     if pill_count > MAX_PILLS_PER_SLIDE:
         errors.append(f"{loc}: pill badge count {pill_count} exceeds cap {MAX_PILLS_PER_SLIDE}")
-
-    # Code block discipline
-    if layout == "case_walkthrough":
-        left_code = (slide.get("left") or {}).get("code") or []
-        right_code = (slide.get("right") or {}).get("code") or []
-        if left_code and right_code:
-            errors.append(f"{loc}: at most 1 code block allowed per case_walkthrough slide")
-        code = left_code or right_code
-        if len(code) > MAX_CODE_LINES:
-            errors.append(f"{loc}.code: {len(code)} lines exceeds cap {MAX_CODE_LINES}")
-        for li, line in enumerate(code):
-            if len(str(line)) > MAX_CODE_LINE_LEN:
-                errors.append(f"{loc}.code[{li}]: {len(str(line))} chars exceeds {MAX_CODE_LINE_LEN}")
 
 
 def lint_spec(spec: dict) -> dict:
@@ -206,21 +336,36 @@ def lint_spec(spec: dict) -> dict:
     errors: list[str] = []
     warnings: list[str] = []
 
+    if not isinstance(spec, dict):
+        return {"ok": False, "errors": ["spec root must be a JSON object"], "warnings": [], "stats": {}}
+
     meta = spec.get("meta")
     if not isinstance(meta, dict):
         return {"ok": False, "errors": ["missing 'meta' object"], "warnings": [], "stats": {}}
 
     for req in ("title", "short_title"):
-        if not str(meta.get(req) or "").strip():
+        if not _is_nonempty_str(meta.get(req)):
             errors.append(f"meta.{req}: required non-empty string")
-    glossary = meta.get("glossary_translations")
-    if not isinstance(glossary, dict):
-        errors.append("meta.glossary_translations: must be an object mapping internal terms to plain terms")
-        glossary = {}
-    allowed_terms = meta.get("allowed_terms")
-    if not isinstance(allowed_terms, list) or not all(isinstance(x, str) for x in allowed_terms):
-        errors.append("meta.allowed_terms: must be a list of strings")
-        allowed_terms = []
+
+    glossary = meta.get("glossary")
+    if glossary is not None:
+        if not isinstance(glossary, dict) or not all(
+            _is_nonempty_str(k) and _is_nonempty_str(v) for k, v in glossary.items()
+        ):
+            errors.append("meta.glossary: must be an object mapping non-empty strings to non-empty strings")
+
+    qa = spec.get("qa")
+    if qa is not None:
+        if not isinstance(qa, list) or any(
+            not isinstance(item, dict) or not _is_nonempty_str(item.get("question")) or not _is_nonempty_str(item.get("answer"))
+            for item in qa
+        ):
+            errors.append("qa: must be a list of objects with non-empty 'question' and 'answer'")
+
+    sources = spec.get("sources")
+    if sources is not None:
+        if not isinstance(sources, list) or not all(_is_nonempty_str(s) for s in sources):
+            errors.append("sources: must be a list of non-empty strings")
 
     slides = spec.get("slides")
     if not isinstance(slides, list) or not slides:
@@ -237,29 +382,13 @@ def lint_spec(spec: dict) -> dict:
         _check_slide_structure(slide, idx, errors)
         layout = slide.get("layout")
         if layout in CONTENT_LAYOUTS:
-            if not glossary:
-                errors.append(f"slide[{idx}]: meta.glossary_translations cannot be empty when content slides exist")
             if prev_content_layout == layout:
                 errors.append(f"slide[{idx}]: consecutive content slides cannot share layout '{layout}'")
             prev_content_layout = layout
 
         skip = {"layout", "notes", "tone", "code", "mode", "highlight_rows", "col_weights", "dashed"}
         strings = _collect_strings(slide, skip_keys=skip)
-        for fpath, s in strings:
-            _check_text_jargon_and_hype(
-                s,
-                location=f"slide[{idx}].{fpath}",
-                allowed_terms=allowed_terms,
-                glossary=glossary,
-                errors=errors,
-            )
         notes = str(slide.get("notes") or "").strip()
-        if notes:
-            # Notes prohibit internal ops codes & hype too, though file names can appear in speaker backup only.
-            hm = HYPE_PATTERN.search(notes)
-            if hm:
-                errors.append(f"slide[{idx}].notes: banned hype phrase '{hm.group(0)}'")
-
         slide_stats.append({
             "slide": idx,
             "layout": layout,
@@ -276,7 +405,7 @@ def lint_spec(spec: dict) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Audit deck_spec.json against narrative, jargon, and density gates.")
+    parser = argparse.ArgumentParser(description="Audit deck_spec.json against structural schema, density, and rotation gates.")
     parser.add_argument("spec_path", type=Path, help="Path to deck_spec.json")
     parser.add_argument("--json", action="store_true", help="Emit JSON report")
     args = parser.parse_args(argv)
