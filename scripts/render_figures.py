@@ -176,8 +176,8 @@ def _render_code_diff(
     )
     code_font_bold = fonts.get(chosen_sz, mono=True, bold=True)
     no_font = fonts.get(max(8, int(round(chosen_sz * 0.90))), mono=True)
-    sub_font = fonts.get(max(8, int(round(min(chosen_sz, 10.5 * SCALE * (96.0 / 72.0))))), mono=True, bold=True)
-    gap_start_px = max(8, int(round(min(subhdr_h * 0.62, 10.5 * (96.0 / 72.0) * SCALE))))
+    sub_start_px = max(8.0, min(subhdr_h * 0.62, 10.5 * (96.0 / 72.0) * SCALE))
+    gap_start_px = max(8, int(round(min(gap_h * 0.56, 10.5 * (96.0 / 72.0) * SCALE))))
 
     # Gutter column base fill
     draw.rectangle((0, hdr_h + 1, gutter_w, h), fill=(248, 250, 252))
@@ -192,7 +192,7 @@ def _render_code_diff(
             draw.rectangle((0, y0, w, y1), fill=(239, 246, 255))
             draw.line((0, y0, w, y0), fill=(191, 219, 254), width=SCALE)
             draw.line((0, y1, w, y1), fill=(191, 219, 254), width=SCALE)
-            label = f"⋮  {payload}"
+            label = f"... {payload} ..."
             g_font, _ = _fit_font(draw, fonts, label, w - 24 * SCALE, gap_start_px, 8.0 * SCALE, bold=True)
             lw = draw.textlength(label, font=g_font)
             draw.text(((w - lw) / 2.0, y0 + _baseline_offset(draw, g_font, gap_h, label)), label, fill=(29, 78, 216), font=g_font)
@@ -201,7 +201,9 @@ def _render_code_diff(
             y0, y1 = int(round(y_cur)), int(round(y_cur + subhdr_h))
             draw.rectangle((gutter_w + 1, y0, w, y1), fill=(248, 250, 252))
             draw.line((0, y1, w, y1), fill=(241, 245, 249), width=SCALE)
-            draw.text((code_x, y0 + _baseline_offset(draw, sub_font, subhdr_h, "Ag")), str(payload), fill=(71, 85, 105), font=sub_font)
+            hdr_txt = str(payload)
+            s_font, _ = _fit_font(draw, fonts, hdr_txt, max(40.0, w - code_x - 12 * SCALE), sub_start_px, 8.0 * SCALE, bold=True)
+            draw.text((code_x, y0 + _baseline_offset(draw, s_font, subhdr_h, hdr_txt)), hdr_txt, fill=(71, 85, 105), font=s_font)
             y_cur += subhdr_h
         else:
             ln = payload  # type: ignore[assignment]
@@ -262,10 +264,10 @@ def _render_bar_compare(
     else:
         max_val = max([1.0, *vals])
 
-    slot_h = (h - y_cur - 10 * SCALE) / max(1, len(items))
+    slot_h = (h - y_cur - 14 * SCALE) / max(1, len(items))
     track_w = w - 2 * pad_x
-    bar_h = max(8 * SCALE, min(14 * SCALE, int(round(slot_h * 0.28))))
-    lbl_target = min(18.0 * SCALE, max(12.0 * SCALE, slot_h * 0.34))
+    bar_h = max(8 * SCALE, min(13 * SCALE, int(round(slot_h * 0.24))))
+    lbl_target = min(17.5 * SCALE, max(12.0 * SCALE, slot_h * 0.34))
 
     for idx, it in enumerate(items):
         sy = y_cur + idx * slot_h
@@ -280,8 +282,8 @@ def _render_bar_compare(
         lbl_font, _ = _fit_font(draw, fonts, label, lbl_max_w, lbl_target, 8.5 * SCALE, bold=False)
 
         row_h = max(18 * SCALE, slot_h * 0.44)
-        draw.text((pad_x, sy + _baseline_offset(draw, lbl_font, row_h)), label, fill=(30, 41, 59), font=lbl_font)
-        draw.text((w - pad_x - vw, sy + _baseline_offset(draw, val_font, row_h)), display, fill=acc_rgb, font=val_font)
+        draw.text((pad_x, sy + _baseline_offset(draw, lbl_font, row_h, label)), label, fill=(30, 41, 59), font=lbl_font)
+        draw.text((w - pad_x - vw, sy + _baseline_offset(draw, val_font, row_h, display)), display, fill=acc_rgb, font=val_font)
 
         by = sy + row_h + 2 * SCALE
         draw.rounded_rectangle((pad_x, by, pad_x + track_w, by + bar_h), radius=bar_h // 2, fill=(241, 245, 249))
