@@ -99,6 +99,11 @@ def verify_pptx(
         for sp in slide_parts:
             sroot = etree.fromstring(zf.read(sp))
             table_count += len(sroot.findall(".//a:tbl", NS))
+            for sp_el in sroot.findall(".//p:sp", NS):
+                if sp_el.find("p:nvSpPr/p:nvPr/p:ph", NS) is not None:
+                    ph_text = "".join((t.text or "") for t in sp_el.findall(".//a:t", NS)).strip()
+                    if not ph_text:
+                        errors.append(f"{sp}: empty placeholder <p:ph> would render 'Click to add...' prompt in PowerPoint")
             for r in sroot.findall(".//a:r", NS):
                 t_el = r.find("a:t", NS)
                 if t_el is None or not (t_el.text or "").strip():

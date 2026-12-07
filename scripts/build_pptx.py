@@ -145,6 +145,8 @@ def _populate_template_closing(slide, spec: dict, info: dict) -> None:
 
 def _clone_chrome_onto_slide(src_slide, dst_slide, *, title: str, short_title: str, page_num: int, info: dict) -> None:
     """Clone only header/footer chrome shapes cleanly onto a new template-layout slide."""
+    for existing in list(dst_slide.shapes):
+        existing._element.getparent().remove(existing._element)
     h_max = info["header_y_max_px"]
     f_min = info["footer_y_min_px"]
     next_id = _next_shape_id(dst_slide)
