@@ -43,13 +43,13 @@
 | `feedback_loop` | 绘制三段式正交反馈回流与居中标签 | `x_from, y_from, x_to, y_to, y_rail, label` | 默认橙棕色虚线沿 `y_rail` 回指前置环节，居中带白底标签 |
 | `chevron_bar` | 绘制横向阶段推进箭头条 | `x, y, w, h, items, active_index` | 首项为平左五边形，其余为燕尾形箭头；`active_index="all"` 全部高亮 |
 | `table` | 插入原生可编辑 `<a:tbl>` 表格 | `headers, rows, x, y, w, h, col_weights, highlight_rows, highlight_cols` | 全四边浅色网格线，支持列宽权重、整行高亮与关键对比列着色 |
-| `figure` | 嵌入 `2x` 高清图片（`code_diff` / `bar_compare` / `image`） | `fig: dict, x, y, w, h` | `code_diff` 禁止作者手写解释性注释；`image` 支持 `highlight_boxes` 红框标注 |
+| `figure` | 嵌入 `2x` 高清图片（`code_diff` / `bar_compare` / `image`） | `fig: dict, x, y, w, h` | 保持原始纵横比嵌入；`code_diff` 只渲染纯标准统一 diff（无标签、脚注或作者注释） |
 | `bottom_bar` | 绘制页面底部居中指标/结论总栏 | `x, y, w, h, content, size_pt` | 单条或两行以内居中收尾，汇总本页关键数字 |
 
 ---
 
 ## 4. `figure` 数据结构
 
-- **`code_diff`**：`{"kind": "code_diff", "file": "路径", "tag": "右上标签", "tag_tone": "navy|green|amber", "hunks": [{"header": "函数与行范围", "gap": "跨行折叠说明", "lines": [{"no": 行号, "op": " |-|+|!", "code": "原始代码"}]}]}`
+- **`code_diff`**：`{"kind": "code_diff", "file": "路径", "hunks": [{"old_start": 起始旧行号, "new_start": 起始新行号, "func": "所属函数名", "lines": [{"op": " |-|+", "code": "原始代码", "focus": False}]}]}`（自动生成标准 `@@ -old,n +new,m @@ func` 块头与双栏新旧行号；`focus: True` 仅用于未改动关键行高亮；禁止传入 `tag`、`tag_tone`、`gap` 或非 `@@` 标题，禁止往代码里塞作者解释）
 - **`bar_compare`**：`{"kind": "bar_compare", "title": "图表标题", "max_value": 100, "items": [{"label": "对照项", "value": 数值, "display": "显示标签", "tone": "navy|blue|green|amber|rose|crimson"}]}`
 - **`image`**：`{"kind": "image", "path": "相对路径", "caption": "图注", "highlight_boxes": [[x0, y0, x1, y1]]}`（`highlight_boxes` 使用 `0.0..1.0` 归一化坐标绘制红色突出框）

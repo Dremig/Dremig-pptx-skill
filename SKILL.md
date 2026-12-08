@@ -57,7 +57,7 @@ python3 "<skill_dir>/scripts/inspect_template.py" "<template.pptx>"
 
 向文稿 Subagent 下发 `content_plan.md`、`style_plan.md` 与 [references/narrative-rules.md](references/narrative-rules.md)，写出 `copy_deck.md`：
 - **严格贴合槽位与听众视角**：每页标题单行容纳且不触及母版右上角 Logo；正文短句只讲一层意思；关键机制标 `**...**`、核心数字标 `!!...!!`；
-- **图表与文字互补**：图或表呈现数值与代码对比，旁侧卡片用因果判断解释数字成因，不重复标签，不在代码片段中加 `//` 解释注释；
+- **图表与文字互补**：图或表呈现数值与代码对比，旁侧卡片用因果判断解释数字成因，不重复标签；`code_diff` 只放纯正统一 diff，不在代码图内添加汇报标签、脚注或 `//` 解释注释；
 - **主副分流**：背景补充、采样口径与追问预案全部写入对应页 `notes` 或 `qa`，不塞入投影画面。
 
 ---

@@ -209,53 +209,63 @@ def build_sample_deck(
     s6 = builder.add_content_slide(
         "源码对比：从全局锁竞争到无锁 64 分片与队列限流",
         takeaway="仅将热键锁拆分至 **64 路独立分桶**还不够，必须同步把后台合并通道与实时写路径解耦",
-        notes="第四页用真实 C++/Go 伪代码差异图对比改造前后逻辑。左侧展示原本单锁全表阻塞问题，右侧展示按掩码分片并用原子快照取代持有锁后的整区拷贝。",
+        notes="第四页用真实 Go 源码差异图对比改造前后逻辑。左侧展示改造前全局读写锁与就地重排热点，右侧展示改为按掩码分片、原子指针切换与限速让行。",
     )
     _, _, l_card = s6.header_card(s6.body_x, 152, 574, 410, "改造前：全局互斥锁叠加原地内存重排", tone="amber", body_fill="FFFFFF", header_h=32)
-    s6.text(l_card[0], l_card[1], l_card[2], 44, "热点读取持有全局读锁；压缩线程申请写锁时阻塞所有新进查询至 !!84 ms!! 以上。", size_pt=11.0, margin_y=0)
+    s6.text(l_card[0], l_card[1], l_card[2], 44, "热点读取持有全局读锁；压缩线程申请写锁并同步重排整桶，阻塞新查询至 !!84 ms!! 以上。", size_pt=11.0, margin_y=0)
     s6.figure({
         "kind": "code_diff",
         "file": "engine/kv_table.go",
-        "tag": "全局锁卡顿 · P99.9 = 84.2ms",
-        "tag_tone": "amber",
         "hunks": [
             {
-                "header": "LookupAndCompact() · L214–L218（单锁阻塞路径）",
+                "old_start": 214,
+                "new_start": 214,
+                "func": "Lookup",
                 "lines": [
-                    {"no": 214, "op": "-", "code": "globalMu.RLock(); defer globalMu.RUnlock()"},
-                    {"no": 215, "op": "-", "code": "val, ok := entries[key] // stalls during flush"},
-                    {"no": 216, "op": " ", "code": "if !ok && allowDisk { return fetchNVMe(key) }"},
+                    {"op": " ", "code": "globalMu.RLock()"},
+                    {"op": " ", "code": "defer globalMu.RUnlock()"},
+                    {"op": " ", "code": "val, ok := entries[key]"},
+                    {"op": " ", "code": "if !ok && allowDisk { return fetchNVMe(key) }"},
                 ],
             },
             {
-                "gap": "写锁切页期间同步重排整桶 · 停顿长达 68 ms",
+                "old_start": 391,
+                "new_start": 391,
+                "func": "Compact",
                 "lines": [
-                    {"no": 392, "op": "!", "code": "globalMu.Lock(); compactAllBucketsInPlace()"},
+                    {"op": " ", "code": "globalMu.Lock()"},
+                    {"op": " ", "code": "compactAllBucketsInPlace()", "focus": True},
+                    {"op": " ", "code": "globalMu.Unlock()"},
                 ],
             },
         ],
     }, l_card[0], l_card[1] + 48, l_card[2], l_card[3] - 48)
 
     _, _, r_card = s6.header_card(s6.body_x + 594, 152, 574, 410, "改造后：64 路分片快照与异步令牌让行", tone="navy", body_fill="FFFFFF", header_h=32)
-    s6.text(r_card[0], r_card[1], r_card[2], 44, "读请求仅访问单分片原子指针；后台合并按**延迟余量**调节速率并在独立快照页完成。", size_pt=11.0, margin_y=0)
+    s6.text(r_card[0], r_card[1], r_card[2], 44, "读请求改为访问单分片原子指针；后台合并按**延迟余量**下调速率并在独立页完成。", size_pt=11.0, margin_y=0)
     s6.figure({
         "kind": "code_diff",
-        "file": "engine/sharded_table.go",
-        "tag": "无锁读路径 · P99.9 = 14.1ms",
-        "tag_tone": "green",
+        "file": "engine/kv_table.go",
         "hunks": [
             {
-                "header": "ShardedLookup() · L108–L112（分片无锁直查）",
+                "old_start": 214,
+                "new_start": 214,
+                "func": "Lookup",
                 "lines": [
-                    {"no": 108, "op": "+", "code": "s := &shards[hash64(key) & 63]"},
-                    {"no": 109, "op": "+", "code": "view := s.viewPtr.Load() // lock-free snapshot"},
-                    {"no": 110, "op": " ", "code": "if val, ok := view.Get(key); ok { return val }"},
+                    {"op": "-", "code": "globalMu.RLock()"},
+                    {"op": "-", "code": "val, ok := entries[key]"},
+                    {"op": "+", "code": "s := &shards[hash64(key) & 63]"},
+                    {"op": "+", "code": "val, ok := s.viewPtr.Load().Get(key)"},
                 ],
             },
             {
-                "gap": "后台合并按百毫秒延迟反馈调节写入速度",
+                "old_start": 391,
+                "new_start": 393,
+                "func": "Compact",
                 "lines": [
-                    {"no": 244, "op": "!", "code": "limiter.SetRate(budgetFromLatencyMargin(p99))"},
+                    {"op": "-", "code": "compactAllBucketsInPlace()"},
+                    {"op": "+", "code": "limiter.SetRate(budgetFromMargin(p99))"},
+                    {"op": "+", "code": "s.viewPtr.Store(buildSnapshotPage(s))"},
                 ],
             },
         ],

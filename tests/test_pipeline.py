@@ -24,6 +24,7 @@ from deck_builder import DeckBuilder  # noqa: E402
 from extract_audience_view import extract_audience_view  # noqa: E402
 from inspect_template import inspect_template  # noqa: E402
 from ooxml_helpers import THEMES, add_box, add_text_box, parse_rich_runs  # noqa: E402
+from render_figures import render_figure_png  # noqa: E402
 from render_preview import _find_libreoffice_tools, render_pptx_previews  # noqa: E402
 from verify_pptx import verify_pptx  # noqa: E402
 
@@ -255,6 +256,63 @@ def test_extract_audience_view_strips_notes_and_links_prev_pptx(tmp_path: Path) 
     assert "各位同事好" not in view
     assert "EMBEDDED_FIGURE" in view
     assert "上期约定：混写压缩限速待验证" in view
+
+
+def test_code_diff_renders_pure_unified_diff_and_rejects_author_tags(tmp_path: Path) -> None:
+    from PIL import Image
+
+    theme = THEMES["academic-blue"]
+    valid_fig = {
+        "kind": "code_diff",
+        "file": "pkg/store/table.go",
+        "hunks": [
+            {
+                "old_start": 42,
+                "new_start": 42,
+                "func": "Put",
+                "lines": [
+                    {"op": " ", "code": "mu.RLock()"},
+                    {"op": "-", "code": "slots[k] = v"},
+                    {"op": "+", "code": "shards[k & 63].set(k, v)"},
+                ],
+            },
+            {
+                "old_start": 108,
+                "new_start": 108,
+                "func": "Flush",
+                "lines": [
+                    {"op": " ", "code": "syncPage(slot)", "focus": True},
+                ],
+            },
+        ],
+    }
+
+    # Author commentary fields & non-unified operators must fail deterministically
+    for bad_fig in (
+        {**valid_fig, "tag": "bad tag"},
+        {**valid_fig, "tag_tone": "green"},
+        {**valid_fig, "hunks": [{**valid_fig["hunks"][0], "gap": "100 lines omitted"}]},
+        {**valid_fig, "hunks": [{**valid_fig["hunks"][0], "header": "Put() · L42"}]},
+        {**valid_fig, "hunks": [{**valid_fig["hunks"][0], "lines": [{"op": "!", "code": "bad()"}]}]},
+    ):
+        with pytest.raises(ValueError):
+            render_figure_png(bad_fig, 554, 314, theme)
+
+    # Tight vertical cropping eliminates dead bottom whitespace & add_figure preserves aspect ratio
+    buf = render_figure_png(valid_fig, 554, 314, theme)
+    with Image.open(buf) as im:
+        fig_w, fig_h = im.size
+    assert fig_w == 554 * 2
+    assert fig_h < 314 * 2
+
+    builder = DeckBuilder("Diff Embed Test")
+    builder.add_cover()
+    s1 = builder.add_content_slide("代码对照嵌入比例检验")
+    pic = s1.figure(valid_fig, 66, 200, 554, 314)
+    builder.add_closing()
+    out = tmp_path / "diff_embed.pptx"
+    builder.save(out)
+    assert abs((pic.width / pic.height) - (fig_w / fig_h)) < 0.01
 
 
 @pytest.mark.skipif(not (OPTIONAL_TEMPLATE_PATH and OPTIONAL_TEMPLATE_PATH.is_file()), reason="Optional external template env var not set")
